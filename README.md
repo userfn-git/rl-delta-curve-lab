@@ -124,16 +124,18 @@ Requires Python 3.10+ installed for your user (via **Microsoft Store → Python 
 ### Option 1 — Git Clone + Bootstrapper
 
 ```powershell
-git clone https://github.com/userfn-git/rl-delta-curve-lab.git
-cd rl-delta-curve-lab
-powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -OpenBrowser
+git clone https://github.com/userfn-git/rl-delta-curve-lab.git C:\Users\Public\rl-delta-curve-lab
+cd C:\Users\Public\rl-delta-curve-lab
+powershell -NoExit -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -OpenBrowser
 ```
 
 ### Option 2 — Single-File Zero-Admin Bundle (No `git` Required)
 
 ```powershell
-Invoke-WebRequest "https://raw.githubusercontent.com/userfn-git/rl-delta-curve-lab/HEAD/dist/RL-Delta-Curve-Lab-Setup.ps1" -OutFile "RL-Delta-Curve-Lab-Setup.ps1"
-powershell -ExecutionPolicy Bypass -File .\RL-Delta-Curve-Lab-Setup.ps1 -OpenBrowser
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$out = "C:\Users\Public\RL-Delta-Curve-Lab-Setup.ps1"
+Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/userfn-git/rl-delta-curve-lab/release/v1.0.0/dist/RL-Delta-Curve-Lab-Setup.ps1" -OutFile $out
+powershell -NoExit -ExecutionPolicy Bypass -File $out -InstallDir "C:\Users\Public\rl-delta-curve-lab" -OpenBrowser
 ```
 
 The bootstrapper automatically:
@@ -163,6 +165,7 @@ The bootstrapper automatically:
 | `--root-dir` | project root | Output directory for `exports/` and `logs/` |
 | `--no-tui` | off | Disable ANSI terminal dashboard |
 | `--no-web` | off | Disable localhost Web Scope server |
+| `--open-browser` | off | Open Web Scope URL in the default browser after the server binds |
 | `--headless-demo` | off | Run non-interactive simulation and print JSON summary |
 | `--duration` | none | Auto-stop cleanly after `N` seconds |
 | `--export-lut-only` | off | Compile and export `.json`/`.hpp`/`.rs`/`.lua` LUT files then exit |

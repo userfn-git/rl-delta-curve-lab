@@ -1,5 +1,6 @@
 # Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab (Windows 10/11)
 # Passive read-only telemetry, curves, 4096-LUT, and dt monitor. Requires NO Administrator rights.
+# Pure 7-bit ASCII for maximum Windows PowerShell 5.1 compatibility on any locale.
 
 [CmdletBinding()]
 param(
@@ -18,11 +19,11 @@ param(
     [switch]$OpenBrowser
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $ProjectRoot
 
-Write-Host "=== RL Delta-Curve Lab — Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
+Write-Host "=== RL Delta-Curve Lab - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
 Write-Host "Project Root: $ProjectRoot" -ForegroundColor DarkGray
 
 # 1. Locate Python 3.10+ without requiring Administrator rights
@@ -30,8 +31,8 @@ $PythonCmd = $null
 $PythonArgs = @()
 if (Get-Command "py" -ErrorAction SilentlyContinue) {
     try {
-        $verCheck = & py -3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
-        if ($LASTEXITCODE -eq 0 -and [version]$verCheck -ge [version]"3.10") {
+        $verCheck = (& py -3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $verCheck -match '^\d+\.\d+$' -and [version]$verCheck -ge [version]"3.10") {
             $PythonCmd = "py"
             $PythonArgs = @("-3")
         }
@@ -39,8 +40,8 @@ if (Get-Command "py" -ErrorAction SilentlyContinue) {
 }
 if (-not $PythonCmd -and (Get-Command "python" -ErrorAction SilentlyContinue)) {
     try {
-        $verCheck = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null
-        if ($LASTEXITCODE -eq 0 -and [version]$verCheck -ge [version]"3.10") {
+        $verCheck = (& python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $verCheck -match '^\d+\.\d+$' -and [version]$verCheck -ge [version]"3.10") {
             $PythonCmd = "python"
         }
     } catch {}
@@ -55,27 +56,35 @@ if (-not $PythonCmd) {
 }
 
 # 2. Create isolated virtual environment (.venv) inside the project folder
+# Uses --without-pip first (fast, stdlib-only, immune to ensurepip/AV failures in PS 5.1).
 $VenvDir = Join-Path $ProjectRoot ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $VenvPy)) {
     Write-Host "[1/3] Creating isolated virtual environment (.venv)..." -ForegroundColor Green
-    & $PythonCmd @PythonArgs -m venv $VenvDir
+    & $PythonCmd @PythonArgs -m venv --without-pip $VenvDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VenvPy)) {
-        throw "Failed to create isolated .venv at $VenvDir"
+        Write-Host "      Retrying standard venv creation..." -ForegroundColor Yellow
+        & $PythonCmd @PythonArgs -m venv $VenvDir
+    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VenvPy)) {
+        Write-Host "[ERROR] Failed to create isolated .venv at $VenvDir" -ForegroundColor Red
+        exit 1
     }
 } else {
     Write-Host "[1/3] Reusing existing isolated .venv." -ForegroundColor Green
 }
 
-$PrefixCheck = & $VenvPy -c "import sys; print(sys.prefix)"
+$PrefixCheck = (& $VenvPy -c "import sys; print(sys.prefix)" | Out-String).Trim()
 Write-Host "      Isolated sys.prefix: $PrefixCheck" -ForegroundColor DarkGray
 
-# 3. Quick unit-test self-check inside .venv
+# 3. Quick unit-test self-check inside .venv (stderr-safe in Windows PowerShell 5.1)
 if (-not $SkipTests) {
     Write-Host "[2/3] Running isolated unit-test verification..." -ForegroundColor Green
     & $VenvPy -m unittest discover -s tests -q
-    if ($LASTEXITCODE -ne 0) {
-        throw "Unit tests failed inside isolated .venv."
+    $testExit = $LASTEXITCODE
+    if ($testExit -ne 0) {
+        Write-Host "[ERROR] Unit tests failed inside isolated .venv (exit code $testExit)." -ForegroundColor Red
+        exit $testExit
     }
 } else {
     Write-Host "[2/3] Skipping unit tests (-SkipTests)." -ForegroundColor Yellow
@@ -93,13 +102,11 @@ $LaunchArgs = @(
 )
 if ($NoWeb) { $LaunchArgs += "--no-web" }
 if ($NoTui) { $LaunchArgs += "--no-tui" }
+if ($OpenBrowser -and -not $NoWeb) { $LaunchArgs += "--open-browser" }
 
 Write-Host "[3/3] Starting RL Delta-Curve Lab..." -ForegroundColor Green
 if (-not $NoWeb) {
     Write-Host "      Local Web Scope URL: http://127.0.0.1:$Port" -ForegroundColor Cyan
-    if ($OpenBrowser) {
-        Start-Process "http://127.0.0.1:$Port" | Out-Null
-    }
 }
 Write-Host "      (100% passive read-only: NO SendInput, NO memory access, NO Admin required)" -ForegroundColor DarkGray
 

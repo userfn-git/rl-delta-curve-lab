@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 import time
+import webbrowser
 
 from .curves import CurveConfig, clamp
 from .delta_engine import DeltaCurveEngine
@@ -34,6 +35,7 @@ class LabSupervisor:
         log_path: Path | str | None = None,
         enable_tui: bool = True,
         enable_web: bool = True,
+        open_browser: bool = False,
         duration_s: float | None = None,
     ) -> None:
         self.root_dir = Path(root_dir).resolve()
@@ -44,6 +46,7 @@ class LabSupervisor:
         self._target_hz = max(10, min(1000, int(target_hz)))
         self._enable_tui = bool(enable_tui)
         self._enable_web = bool(enable_web)
+        self._open_browser = bool(open_browser)
         self._duration_s = float(duration_s) if duration_s is not None else None
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -185,6 +188,11 @@ class LabSupervisor:
                 port=port,
             )
             self._web_url = self.web_scope.start()
+            if self._open_browser:
+                try:
+                    webbrowser.open(self._web_url)
+                except Exception:
+                    pass
 
         prev_sigint = None
         prev_sigterm = None

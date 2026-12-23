@@ -34,6 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root-dir", type=str, default=None, help="Output root dir for exports/ and logs/")
     p.add_argument("--no-tui", action="store_true", help="Disable ANSI terminal dashboard")
     p.add_argument("--no-web", action="store_true", help="Disable localhost Web Scope HTTP/SSE server")
+    p.add_argument("--open-browser", action="store_true", help="Open Web Scope URL in browser after server binds")
     p.add_argument("--headless-demo", action="store_true", help="Run non-interactive summary demo")
     p.add_argument("--duration", type=float, default=None, help="Auto-stop after N seconds")
     p.add_argument("--export-lut-only", action="store_true", help="Compile & export 4096-LUT files then exit")
@@ -85,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
         log_path=args.log_path,
         enable_tui=enable_tui,
         enable_web=enable_web,
+        open_browser=args.open_browser,
         duration_s=duration_s,
     )
 
