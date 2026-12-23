@@ -797,6 +797,90 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
         self.assertLess(report["dt_invariance_60_to_1000hz"]["max_smoothing_err"], 1e-10)
         self.assertLess(report["dt_invariance_60_to_1000hz"]["max_rl_air_err"], 1e-10)
 
+    def test_modular_lua_engine_bundle_safety_and_d_drive_default(self) -> None:
+        lua_files = (
+            "lua/rl_curves.lua",
+            "lua/rl_physics.lua",
+            "lua/tainput_parser.lua",
+            "lua/rl_delta_engine.lua",
+            "lua/newton_curve_bridge.lua",
+            "lua/test_lua_engine.lua",
+        )
+        forbidden = (
+            "SendInput",
+            "SetWindowsHookEx",
+            "keybd_event",
+            "mouse_event",
+            "WriteProcessMemory",
+            "ffi.cdef",
+            "OpenProcess",
+        )
+        for rel in lua_files:
+            path = ROOT_DIR / rel
+            self.assertTrue(path.is_file(), f"Missing {rel}")
+            txt = path.read_text(encoding="utf-8")
+            for tok in forbidden:
+                self.assertNotIn(tok, txt, f"Forbidden token {tok} found in {rel}")
+            # Ensure Lua 5.1 / LuaJIT compatibility (no Lua 5.3+ // operator or goto)
+            self.assertNotRegex(txt, r"(?m)^\s*goto\s+", f"goto not portable in {rel}")
+            # Check raw token balance excluding strings/comments
+            stripped = re.sub(r"--[^\n]*", "", txt)
+            stripped = re.sub(r'"[^"\n]*"', '""', stripped)
+            stripped = re.sub(r"'[^'\n]*'", "''", stripped)
+            self.assertNotIn("//", stripped, f"Lua 5.3 // operator not portable in {rel}")
+            opens = len(re.findall(r"\b(?:function|if|for|while|repeat)\b", stripped))
+            ends = len(re.findall(r"\b(?:end|until)\b", stripped))
+            self.assertEqual(opens, ends, f"Unbalanced block keywords in {rel}: opens={opens} ends={ends}")
+
+        bundle_path, _, _ = build_bundle(ROOT_DIR)
+        btxt = bundle_path.read_text(encoding="ascii")
+        self.assertIn('D:\\rl-delta-curve-lab', btxt)
+        m_b64 = re.search(r'\$PayloadBase64 = @"\s*(.*?)\s*"@', btxt, flags=re.DOTALL)
+        assert m_b64 is not None
+        raw_zip = base64.b64decode(re.sub(r"\s+", "", m_b64.group(1)))
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            names = set(zf.namelist())
+            for rel in lua_files:
+                self.assertIn(rel, names)
+
+    def test_lua_runtime_and_python_parity(self) -> None:
+        import shutil
+        import subprocess
+
+        lua_bin = shutil.which("lua5.4") or shutil.which("lua") or shutil.which("luajit")
+        if not lua_bin:
+            self.skipTest("No Lua runtime installed on PATH in this environment")
+
+        from rl_curve_lab.curves import eval_exponential, eval_newton_polynomial, eval_speed_exp, newton_divided_differences
+        from rl_curve_lab.rl_physics import RLPhysicsParams, exact_linear_damped_step, rl_throttle_accel
+
+        proc = subprocess.run(
+            [lua_bin, str(ROOT_DIR / "lua" / "test_lua_engine.lua")],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("LUA_TESTS_OK", proc.stdout)
+        m = re.search(r"PARITY_JSON:(\{.*\})", proc.stdout)
+        self.assertIsNotNone(m)
+        assert m is not None
+        data = json.loads(m.group(1))
+
+        self.assertLess(abs(data["exp_val"] - eval_exponential(0.5, 2.5)), 1e-9)
+        self.assertLess(abs(data["speed_exp_val"] - eval_speed_exp(0.5, 1800.0, 2.5, 2.5, 2300.0)), 1e-9)
+        xs = [0.0, 0.25, 0.5, 0.75, 1.0]
+        ys = [0.0, 0.14, 0.36, 0.66, 1.0]
+        self.assertLess(abs(data["newton_val"] - eval_newton_polynomial(0.63, xs, newton_divided_differences(xs, ys))), 1e-9)
+
+        p = RLPhysicsParams.default_preset()
+        self.assertLess(abs(data["thr0"] - rl_throttle_accel(0.0, 1.0, False, False, p)), 1e-6)
+        self.assertLess(abs(data["thr1400"] - rl_throttle_accel(1400.0, 1.0, False, False, p)), 1e-6)
+        self.assertLess(abs(data["thr_boost"] - rl_throttle_accel(1500.0, 1.0, True, False, p)), 1e-4)
+
+        wx_py = exact_linear_damped_step(0.5, p.air_torque[0] * 0.8, p.air_damping[0], 0.05)
+        self.assertLess(abs(data["air_wx"] - wx_py), 1e-9)
+        self.assertTrue(data["flip_cancel"])
+
 
 if __name__ == "__main__":
     unittest.main()

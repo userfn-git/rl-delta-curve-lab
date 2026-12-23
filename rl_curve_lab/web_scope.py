@@ -1,4 +1,4 @@
-"""Localhost-only stdlib HTTP + SSE Live Scope & control-plane server (v2.0.0, zero dependencies)."""
+"""Localhost-only stdlib HTTP + SSE Live Scope & control-plane server (v2.1.0, zero dependencies)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>RL Delta-Curve Lab v2.0.0 — Local Web Scope</title>
+<title>RL Delta-Curve Lab v2.1.0 — Local Web Scope</title>
 <style>
   :root {
     --bg: #0d1117; --card: #161b22; --border: #30363d; --fg: #e6edf3;
@@ -42,7 +42,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <h1>RL Delta-Curve Lab v2.0.0 — Local Scope (Web Fallback)</h1>
+  <h1>RL Delta-Curve Lab v2.1.0 — Local Scope (Web Fallback)</h1>
   <div class="sub">Passive read-only telemetry • Real TAInput.ini sync • Auto Replay move/JSON/CSV • Exponential &amp; RL Physics (g = -650 uu/s²)</div>
 
   <div class="row">

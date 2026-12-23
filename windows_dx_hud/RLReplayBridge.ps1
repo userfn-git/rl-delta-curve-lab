@@ -1,4 +1,4 @@
-# Pure 7-bit ASCII PowerShell Replay Bridge for RL Delta-Curve Lab v2.0.0
+# Pure 7-bit ASCII PowerShell Replay Bridge for RL Delta-Curve Lab v2.1.0
 # Safe Move-Item (SHA-256 verified), JSON/CSV [PSCustomObject] hydration, and lab API sync.
 # Zero game memory access, zero process injection, zero Admin rights required.
 

@@ -1,4 +1,4 @@
-// RL Delta-Curve Lab v2.0.0 - Native Windows DirectX GPU UI & Transparent HUD Overlay
+// RL Delta-Curve Lab v2.1.0 - Native Windows DirectX GPU UI & Transparent HUD Overlay
 // Out-of-process WPF Direct3D hardware rendering (ZERO DLL injection, ZERO game hooks, ZERO Admin).
 // Strictly C# 5.0 and pure 7-bit ASCII for zero-download .NET Framework 4.x csc.exe compilation.
 
@@ -128,7 +128,7 @@ namespace RLDeltaDxHud
             _warnBrush = FrozenBrush(245, 158, 11, 255);
             _badBrush = FrozenBrush(239, 68, 68, 255);
 
-            Title = "RL Delta-Curve Lab v2.0.0 - DirectX GPU Scope";
+            Title = "RL Delta-Curve Lab v2.1.0 - DirectX GPU Scope";
             Width = 1120;
             Height = 760;
             MinWidth = 760;
@@ -185,7 +185,7 @@ namespace RLDeltaDxHud
             StackPanel leftHead = new StackPanel { Orientation = Orientation.Horizontal };
             _titleText = new TextBlock
             {
-                Text = "RL Delta-Curve Lab v2.0.0",
+                Text = "RL Delta-Curve Lab v2.1.0",
                 FontSize = 16,
                 FontWeight = FontWeights.Bold,
                 Foreground = _fgBrush,

@@ -1,4 +1,4 @@
-# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab v2.0.0 (Windows 10/11)
+# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab v2.1.0 (Windows 10/11)
 # DirectX GPU HUD, exponential/RL physics, read-only TAInput.ini sync, auto replay mover/JSON/CSV.
 # Pure 7-bit ASCII for maximum Windows PowerShell 5.1 compatibility on any locale.
 
@@ -33,7 +33,7 @@ $ErrorActionPreference = "Continue"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $ProjectRoot
 
-Write-Host "=== RL Delta-Curve Lab v2.0.0 - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
+Write-Host "=== RL Delta-Curve Lab v2.1.0 - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
 Write-Host "Project Root: $ProjectRoot" -ForegroundColor DarkGray
 
 # 1. Locate Python 3.10+ without requiring Administrator rights
@@ -144,7 +144,7 @@ if ($NoWeb -and $EffectiveUi -eq "none") { $LaunchArgs += "--no-web" }
 if ($NoTui) { $LaunchArgs += "--no-tui" }
 if ($OpenBrowser -and ($EffectiveUi -eq "web" -or $EffectiveUi -eq "both")) { $LaunchArgs += "--open-browser" }
 
-Write-Host "[4/4] Starting RL Delta-Curve Lab v2.0.0 (UI=$EffectiveUi, Mode=$Mode, Curve=$Curve, Replays=$ReplayAction)..." -ForegroundColor Green
+Write-Host "[4/4] Starting RL Delta-Curve Lab v2.1.0 (UI=$EffectiveUi, Mode=$Mode, Curve=$Curve, Replays=$ReplayAction)..." -ForegroundColor Green
 Write-Host "      Control plane: http://127.0.0.1:$Port (out-of-process, ZERO DLL injection, ZERO Admin)" -ForegroundColor DarkGray
 
 & $VenvPy @LaunchArgs

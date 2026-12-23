@@ -1,4 +1,4 @@
-"""Rocket League Response-Curve, RL Physics, TAInput.ini Sync & Replay Lab (v2.0.0, passive, zero-Admin)."""
+"""Rocket League Response-Curve, RL Physics, Pure Lua 5.4 Engine, TAInput.ini Sync & Replay Lab (v2.1.0, passive, zero-Admin)."""
 
 from .curves import (
     RL_CURVATURE_KNOTS,
@@ -47,7 +47,7 @@ from .tainput_sync import (
 )
 from .telemetry_bridge import TelemetryBridge
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "LUT_SIZE",
