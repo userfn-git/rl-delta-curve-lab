@@ -1,4 +1,4 @@
-"""Purely symbolic 3D Newton-Euler rotational & linear dynamics solver."""
+"""Purely symbolic 3D Newton-Euler rotational, aerodynamic drag, and power solver."""
 
 from __future__ import annotations
 
@@ -6,9 +6,47 @@ from dataclasses import asdict, dataclass
 import math
 
 
+def aerodynamic_drag_force(
+    v_si: float,
+    air_density: float,
+    drag_coeff: float,
+    frontal_area: float,
+) -> float:
+    """Quadratic aerodynamic drag force: F_drag = 0.5 * rho * C_d * A * v * |v|."""
+    v = float(v_si)
+    return 0.5 * float(air_density) * float(drag_coeff) * float(frontal_area) * v * abs(v)
+
+
+def aerodynamic_drag_power(
+    v_si: float,
+    air_density: float,
+    drag_coeff: float,
+    frontal_area: float,
+) -> float:
+    """Cubic aerodynamic drag power loss: P_drag = 0.5 * rho * C_d * A * |v|^3."""
+    av = abs(float(v_si))
+    return 0.5 * float(air_density) * float(drag_coeff) * float(frontal_area) * (av * av * av)
+
+
+def terminal_velocity(
+    drive_force: float,
+    air_density: float,
+    drag_coeff: float,
+    frontal_area: float,
+) -> float:
+    """Equilibrium terminal velocity where F_drag(v_t) = F_drive."""
+    f = float(drive_force)
+    if f < 0.0:
+        raise ValueError("drive_force must be >= 0")
+    denom = float(air_density) * float(drag_coeff) * float(frontal_area)
+    if denom <= 0.0:
+        raise ValueError("air_density * drag_coeff * frontal_area must be > 0")
+    return math.sqrt((2.0 * f) / denom)
+
+
 @dataclass(frozen=True)
 class NewtonEulerParams:
-    """Symbolic rigid-body parameters (no numeric constants hardcoded in equations)."""
+    """Symbolic rigid-body & aerodynamic parameters (zero constants hardcoded in equations)."""
 
     mass: float
     inertia: tuple[float, float, float]
@@ -16,6 +54,12 @@ class NewtonEulerParams:
     damping: tuple[float, float, float]
     max_omega: float
     side_slip_scale: float
+    air_density: float = 0.0
+    drag_coeff: float = 0.0
+    frontal_area: float = 0.0
+    rolling_coeff: float = 0.0
+    gravity: float = 0.0
+    unit_scale: float = 1.0
 
     def __post_init__(self) -> None:
         if self.mass <= 0.0:
@@ -28,10 +72,22 @@ class NewtonEulerParams:
             raise ValueError("max_omega must be > 0")
         if self.side_slip_scale < 0.0:
             raise ValueError("side_slip_scale must be >= 0")
+        if self.air_density < 0.0:
+            raise ValueError("air_density must be >= 0")
+        if self.drag_coeff < 0.0:
+            raise ValueError("drag_coeff must be >= 0")
+        if self.frontal_area < 0.0:
+            raise ValueError("frontal_area must be >= 0")
+        if self.rolling_coeff < 0.0:
+            raise ValueError("rolling_coeff must be >= 0")
+        if self.gravity < 0.0:
+            raise ValueError("gravity must be >= 0")
+        if self.unit_scale <= 0.0:
+            raise ValueError("unit_scale must be > 0")
 
     @classmethod
     def default_preset(cls) -> NewtonEulerParams:
-        """Named baseline preset isolating numeric values outside the symbolic solver."""
+        """Named baseline preset (100 uu = 1 m => unit_scale = 0.01) isolating constants from equations."""
         return cls(
             mass=180.0,
             inertia=(55.0, 75.0, 85.0),
@@ -39,6 +95,12 @@ class NewtonEulerParams:
             damping=(12.0, 10.0, 12.0),
             max_omega=5.5,
             side_slip_scale=0.18,
+            air_density=1.225,
+            drag_coeff=0.32,
+            frontal_area=2.1,
+            rolling_coeff=0.015,
+            gravity=9.80665,
+            unit_scale=0.01,
         )
 
     def to_dict(self) -> dict:
@@ -49,12 +111,18 @@ class NewtonEulerParams:
             "damping": list(self.damping),
             "max_omega": self.max_omega,
             "side_slip_scale": self.side_slip_scale,
+            "air_density": self.air_density,
+            "drag_coeff": self.drag_coeff,
+            "frontal_area": self.frontal_area,
+            "rolling_coeff": self.rolling_coeff,
+            "gravity": self.gravity,
+            "unit_scale": self.unit_scale,
         }
 
 
 @dataclass(frozen=True)
 class NewtonEulerState:
-    """Instantaneous rotational/linear Newton-Euler state snapshot."""
+    """Instantaneous rotational, aerodynamic, and mechanical power state snapshot."""
 
     wx: float = 0.0
     wy: float = 0.0
@@ -69,6 +137,13 @@ class NewtonEulerState:
     lateral_speed: float = 0.0
     slip_ratio: float = 0.0
     mechanical_power: float = 0.0
+    drag_force_n: float = 0.0
+    rolling_force_n: float = 0.0
+    net_force_n: float = 0.0
+    accel_linear: float = 0.0
+    drag_power_w: float = 0.0
+    linear_power_w: float = 0.0
+    rotational_power_w: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -99,7 +174,7 @@ def _gyro_cross(
 
 
 class NewtonEulerSolver:
-    """RK2 symbolic Newton-Euler solver with exact dt-invariant damping."""
+    """RK2 symbolic Newton-Euler solver with aero drag, rolling resistance, and power balance."""
 
     def __init__(self, params: NewtonEulerParams | None = None) -> None:
         self.params = params if params is not None else NewtonEulerParams.default_preset()
@@ -142,7 +217,7 @@ class NewtonEulerSolver:
         force_net: float,
         dt_s: float,
     ) -> NewtonEulerState:
-        """Advance angular & linear dynamics over step dt_s."""
+        """Advance angular, aerodynamic drag, rolling resistance, and power over step dt_s."""
         dt = float(dt_s)
         if dt <= 0.0:
             return self.state
@@ -189,12 +264,33 @@ class NewtonEulerSolver:
         else:
             wz = _clamp_sym(wz0 * math.exp(-zz * dt), lim)
 
-        v = float(speed_uu)
-        linear_momentum = self.params.mass * v
-        lateral_speed = abs(v * wz * self.params.side_slip_scale)
-        denom = lateral_speed + abs(v)
+        # Linear Newtonian force & power balance in SI units (v_si = speed_uu * unit_scale)
+        v_si = float(speed_uu) * self.params.unit_scale
+        drag_force = aerodynamic_drag_force(
+            v_si,
+            self.params.air_density,
+            self.params.drag_coeff,
+            self.params.frontal_area,
+        )
+        drag_power = aerodynamic_drag_power(
+            v_si,
+            self.params.air_density,
+            self.params.drag_coeff,
+            self.params.frontal_area,
+        )
+        sign_v = 1.0 if v_si > 0.0 else (-1.0 if v_si < 0.0 else 0.0)
+        roll_force = self.params.rolling_coeff * self.params.mass * self.params.gravity * sign_v
+        net_force = float(force_net) - drag_force - roll_force
+        accel_linear = net_force / self.params.mass
+
+        linear_momentum = self.params.mass * v_si
+        lateral_speed = abs(v_si * wz * self.params.side_slip_scale)
+        denom = lateral_speed + abs(v_si)
         slip_ratio = (lateral_speed / denom) if denom > 0.0 else 0.0
-        mechanical_power = float(force_net) * v + (tx * wx) + (ty * wy) + (tz * wz)
+
+        linear_power = net_force * v_si
+        rotational_power = (tx * wx) + (ty * wy) + (tz * wz)
+        mechanical_power = linear_power + rotational_power
 
         self.state = NewtonEulerState(
             wx=wx,
@@ -210,5 +306,12 @@ class NewtonEulerSolver:
             lateral_speed=lateral_speed,
             slip_ratio=slip_ratio,
             mechanical_power=mechanical_power,
+            drag_force_n=drag_force,
+            rolling_force_n=roll_force,
+            net_force_n=net_force,
+            accel_linear=accel_linear,
+            drag_power_w=drag_power,
+            linear_power_w=linear_power,
+            rotational_power_w=rotational_power,
         )
         return self.state

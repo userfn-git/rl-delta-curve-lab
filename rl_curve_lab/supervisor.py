@@ -99,6 +99,8 @@ class LabSupervisor:
             ],
             "slip_ratio": round(float(last.get("slip_ratio", 0.0)), 5),
             "power_w": round(float(last.get("newton_power_w", 0.0)), 2),
+            "drag_force_n": round(float(last.get("drag_force_n", 0.0)), 3),
+            "drag_power_w": round(float(last.get("drag_power_w", 0.0)), 2),
             "speedflip_in_cone": bool(last.get("speedflip_in_cone", False)),
             "map_name": self.log_watcher.map_name,
         }

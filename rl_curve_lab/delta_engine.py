@@ -65,6 +65,10 @@ class TickTelemetry:
     omega_z: float = 0.0
     slip_ratio: float = 0.0
     newton_power_w: float = 0.0
+    drag_force_n: float = 0.0
+    drag_power_w: float = 0.0
+    linear_power_w: float = 0.0
+    rotational_power_w: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -254,8 +258,10 @@ class DeltaCurveEngine:
             leak_pct = torque_leakage_pct(s_steer, s_pitch, s_roll)
             cone = speedflip_cone_status(s_steer, s_pitch, cfg.dodge_deadzone)
 
-            # Passive symbolic Newton-Euler step: F = m * dv/dt, tau = I * dw/dt + w x (I w)
-            force_net = self._newton.params.mass * ((v - self._prev_speed_uu) / dt_s)
+            # Passive symbolic Newton-Euler step: F = m * dv/dt (SI), tau = I * dw/dt + w x (I w)
+            force_net = self._newton.params.mass * (
+                ((v - self._prev_speed_uu) * self._newton.params.unit_scale) / dt_s
+            )
             self._prev_speed_uu = v
             ne = self._newton.step(
                 steer=s_steer,
@@ -316,6 +322,10 @@ class DeltaCurveEngine:
                 omega_z=ne.wz,
                 slip_ratio=ne.slip_ratio,
                 newton_power_w=ne.mechanical_power,
+                drag_force_n=ne.drag_force_n,
+                drag_power_w=ne.drag_power_w,
+                linear_power_w=ne.linear_power_w,
+                rotational_power_w=ne.rotational_power_w,
             )
             self._last_telemetry = tel
             return tel

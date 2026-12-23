@@ -18,10 +18,17 @@ from .curves import (
     turning_radius_uu,
 )
 from .lut_compiler import LUT_SIZE, CompiledLUT, compile_lut, export_lut_bundle, sample_lut
-from .newton_euler import NewtonEulerParams, NewtonEulerSolver, NewtonEulerState
+from .newton_euler import (
+    NewtonEulerParams,
+    NewtonEulerSolver,
+    NewtonEulerState,
+    aerodynamic_drag_force,
+    aerodynamic_drag_power,
+    terminal_velocity,
+)
 from .telemetry_bridge import TelemetryBridge
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 __all__ = [
     "LUT_SIZE",
@@ -32,6 +39,8 @@ __all__ = [
     "NewtonEulerSolver",
     "NewtonEulerState",
     "TelemetryBridge",
+    "aerodynamic_drag_force",
+    "aerodynamic_drag_power",
     "apply_deadzone_1d",
     "apply_deadzone_2d",
     "clamp",
@@ -46,6 +55,7 @@ __all__ = [
     "speedflip_cone_status",
     "steering_curvature",
     "supersonic_ratio",
+    "terminal_velocity",
     "torque_leakage_pct",
     "turning_radius_uu",
 ]

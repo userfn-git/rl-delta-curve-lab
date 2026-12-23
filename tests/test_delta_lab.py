@@ -38,7 +38,13 @@ from rl_curve_lab.curves import (
 )
 from rl_curve_lab.delta_engine import DeltaCurveEngine
 from rl_curve_lab.lut_compiler import LUT_SIZE, compile_lut, export_lut_bundle, sample_lut
-from rl_curve_lab.newton_euler import NewtonEulerParams, NewtonEulerSolver
+from rl_curve_lab.newton_euler import (
+    NewtonEulerParams,
+    NewtonEulerSolver,
+    aerodynamic_drag_force,
+    aerodynamic_drag_power,
+    terminal_velocity,
+)
 from rl_curve_lab.sources import LaunchLogWatcher
 from rl_curve_lab.supervisor import LabSupervisor
 from rl_curve_lab.telemetry_bridge import TelemetryBridge
@@ -421,6 +427,42 @@ class TestNewtonAndBridge(unittest.TestCase):
             self.assertIn(symbol, content)
         for forbidden in ("SendInput", "SetWindowsHookEx", "keybd_event", "mouse_event", "WriteProcessMemory"):
             self.assertNotIn(forbidden, content)
+
+    def test_newton_aero_drag_and_power_laws(self) -> None:
+        rho, cd, area = 1.225, 0.32, 2.1
+        v = 15.0
+        f1 = aerodynamic_drag_force(v, rho, cd, area)
+        f2 = aerodynamic_drag_force(2.0 * v, rho, cd, area)
+        self.assertLess(abs(f2 - 4.0 * f1), 1e-10)
+        self.assertLess(abs(aerodynamic_drag_force(-v, rho, cd, area) + f1), 1e-10)
+
+        p1 = aerodynamic_drag_power(v, rho, cd, area)
+        p2 = aerodynamic_drag_power(2.0 * v, rho, cd, area)
+        self.assertLess(abs(p2 - 8.0 * p1), 1e-10)
+
+        f_drive = 450.0
+        vt = terminal_velocity(f_drive, rho, cd, area)
+        self.assertLess(abs(aerodynamic_drag_force(vt, rho, cd, area) - f_drive), 1e-10)
+
+        # Work-energy power identity: P_total = F_net * v_si + tau . omega
+        params = NewtonEulerParams.default_preset()
+        solver = NewtonEulerSolver(params=params)
+        st = solver.step(steer=0.6, pitch=-0.3, roll=0.2, speed_uu=2000.0, force_net=600.0, dt_s=0.004)
+        v_si = 2000.0 * params.unit_scale
+        expected_rot = st.tau_x * st.wx + st.tau_y * st.wy + st.tau_z * st.wz
+        expected_total = st.net_force_n * v_si + expected_rot
+        self.assertLess(abs(st.mechanical_power - expected_total), 1e-10)
+        self.assertGreater(st.drag_force_n, 0.0)
+        self.assertGreater(st.drag_power_w, 0.0)
+
+        lua_content = (ROOT_DIR / "lua" / "newton_curve_bridge.lua").read_text(encoding="utf-8")
+        for sym in ("M.drag_force", "M.drag_power", "M.terminal_velocity"):
+            self.assertIn(sym, lua_content)
+
+        from rl_curve_lab.web_scope import WEB_SCOPE_HTML
+
+        self.assertIn("mAero", WEB_SCOPE_HTML)
+        self.assertIn("visibilitychange", WEB_SCOPE_HTML)
 
 
 if __name__ == "__main__":

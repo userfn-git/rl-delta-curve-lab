@@ -83,6 +83,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
     <div class="m"><div class="k">Turn Radius R(v)</div><div class="v" id="mRadius">-</div></div>
     <div class="m"><div class="k">Torque Leakage</div><div class="v" id="mLeak">-</div></div>
     <div class="m"><div class="k">Newton ωz / Slip</div><div class="v" id="mNewton">-</div></div>
+    <div class="m"><div class="k">Aero Drag / Power</div><div class="v" id="mAero">-</div></div>
     <div class="m"><div class="k">Launch.log Map</div><div class="v" id="mMap">-</div></div>
   </div>
 
@@ -171,8 +172,37 @@ function drawDt() {
   ctx.stroke();
 }
 
+let syncedOnce = false;
+function syncControls(st) {
+  const cfg = st.config || {};
+  const setIfIdle = (id, val) => {
+    const el = $(id);
+    if (el && document.activeElement !== el && val !== undefined && val !== null) {
+      el.value = String(val);
+    }
+  };
+  setIfIdle('family', cfg.family);
+  setIfIdle('maneuver', st.maneuver);
+  if (typeof cfg.deadzone === 'number') {
+    setIfIdle('deadzone', cfg.deadzone);
+    if (document.activeElement !== $('deadzone')) $('dzVal').textContent = cfg.deadzone.toFixed(2);
+  }
+  if (typeof cfg.exponent === 'number') {
+    setIfIdle('exponent', cfg.exponent);
+    if (document.activeElement !== $('exponent')) $('expVal').textContent = cfg.exponent.toFixed(2);
+  }
+  if (typeof st.tau_ms === 'number') {
+    setIfIdle('tau_ms', Math.round(st.tau_ms));
+    if (document.activeElement !== $('tau_ms')) $('tauVal').textContent = String(Math.round(st.tau_ms));
+  }
+}
+
 function render(st) {
   latestState = st;
+  if (!syncedOnce) {
+    syncControls(st);
+    syncedOnce = true;
+  }
   const engOn = st.engine_enabled !== false;
   $('engineBtn').textContent = engOn ? 'Engine: ON' : 'Engine: OFF';
   $('engineBtn').style.borderColor = engOn ? 'var(--good)' : 'var(--bad)';
@@ -186,6 +216,7 @@ function render(st) {
     $('mRadius').textContent = `${last.turn_radius_uu.toFixed(1)} uu`;
     $('mLeak').textContent = `${last.torque_leakage_pct.toFixed(1)}%`;
     $('mNewton').textContent = `${(last.omega_z || 0).toFixed(2)} r/s | ${((last.slip_ratio || 0) * 100).toFixed(1)}%`;
+    $('mAero').textContent = `${(last.drag_force_n || 0).toFixed(1)} N | ${(last.drag_power_w || 0).toFixed(0)} W`;
     $('coneBadge').textContent = last.speedflip_in_cone ? 'IN CONE' : `${last.speedflip_angle_deg.toFixed(0)}°`;
   }
   $('mMap').textContent = `${st.log_watcher?.map_name || 'Unknown'} (${st.log_watcher?.match_state || 'WAIT'})`;
@@ -201,6 +232,19 @@ async function postConfig(patch) {
     $('status').textContent = `LUT ${data.lut?.checksum_short || 'updated'}`;
   }
 }
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState === 'visible') {
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      if (res.ok) {
+        const st = await res.json();
+        syncControls(st);
+        render(st);
+      }
+    } catch (_) {}
+  }
+});
 
 $('family').addEventListener('change', (e) => postConfig({ family: e.target.value }));
 $('maneuver').addEventListener('change', (e) => postConfig({ maneuver: e.target.value }));

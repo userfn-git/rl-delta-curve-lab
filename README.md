@@ -101,7 +101,10 @@ $$
 $$
 
 - Driven axes advance with RK2 midpoint integration; zero-torque axes decay with exact `dt`-invariant damping $\omega_i \leftarrow \omega_i e^{-\zeta_i \Delta t}$.
-- Outputs angular velocity $\boldsymbol{\omega}$, linear momentum $p = m v$, lateral slip ratio $\frac{v_{\text{side}}}{v_{\text{side}} + |v|}$, and mechanical power $P = F_{\text{net}} v + \boldsymbol{\tau}\cdot\boldsymbol{\omega}$.
+- **Canonical Newtonian Aerodynamic Drag, Rolling Resistance & Terminal Velocity** (*Principia* Book II, SI speed $v = v_{\text{uu}} \cdot s_{\text{unit}}$):
+  $$F_{\text{drag}} = \tfrac{1}{2}\rho C_d A\,v|v|, \qquad F_{\text{roll}} = \mu_r m g \operatorname{sgn}(v), \qquad F_{\text{net}} = F_{\text{drive}} - F_{\text{drag}} - F_{\text{roll}} = m a$$
+  $$P_{\text{drag}} = \tfrac{1}{2}\rho C_d A\,|v|^3, \qquad P_{\text{total}} = F_{\text{net}} v + \boldsymbol{\tau}\cdot\boldsymbol{\omega}, \qquad v_t = \sqrt{\frac{2F_{\text{drive}}}{\rho C_d A}}$$
+- Outputs angular velocity $\boldsymbol{\omega}$, linear momentum $p = m v$, lateral slip ratio $\frac{v_{\text{side}}}{v_{\text{side}} + |v|}$, drag force/power, and total mechanical power $P_{\text{total}}$.
 
 ### 5. Rocket League Ground Kinematics & Diagnostics
 
