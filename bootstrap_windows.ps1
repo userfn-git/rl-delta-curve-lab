@@ -8,7 +8,7 @@ param(
     [string]$Mode = "auto",
     [ValidateSet("speedflip", "supersonic_drift", "micro_dribble", "half_flip", "full_sweep")]
     [string]$Maneuver = "speedflip",
-    [ValidateSet("power", "s_curve", "dual_zone", "cubic_bezier")]
+    [ValidateSet("power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly")]
     [string]$Curve = "power",
     [int]$Hz = 240,
     [double]$TauMs = 12.0,

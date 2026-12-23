@@ -50,6 +50,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
         <option value="s_curve">s_curve</option>
         <option value="dual_zone">dual_zone</option>
         <option value="cubic_bezier">cubic_bezier</option>
+        <option value="newton_poly">newton_poly</option>
       </select>
     </label>
     <label>Preset
@@ -64,6 +65,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
     <label>DZ <input id="deadzone" type="range" min="0" max="0.4" step="0.01" value="0.05" /><span id="dzVal">0.05</span></label>
     <label>Exp <input id="exponent" type="range" min="0.5" max="3.0" step="0.05" value="1.35" /><span id="expVal">1.35</span></label>
     <label>Tau ms <input id="tau_ms" type="range" min="0" max="60" step="1" value="12" /><span id="tauVal">12</span></label>
+    <button id="engineBtn">Engine: ON</button>
     <button id="exportBtn">Export 4096-LUT</button>
     <span id="status" class="pill">connecting...</span>
   </div>
@@ -80,6 +82,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
     <div class="m"><div class="k">Speed / Supersonic</div><div class="v" id="mSpeed">-</div></div>
     <div class="m"><div class="k">Turn Radius R(v)</div><div class="v" id="mRadius">-</div></div>
     <div class="m"><div class="k">Torque Leakage</div><div class="v" id="mLeak">-</div></div>
+    <div class="m"><div class="k">Newton ωz / Slip</div><div class="v" id="mNewton">-</div></div>
     <div class="m"><div class="k">Launch.log Map</div><div class="v" id="mMap">-</div></div>
   </div>
 
@@ -170,6 +173,9 @@ function drawDt() {
 
 function render(st) {
   latestState = st;
+  const engOn = st.engine_enabled !== false;
+  $('engineBtn').textContent = engOn ? 'Engine: ON' : 'Engine: OFF';
+  $('engineBtn').style.borderColor = engOn ? 'var(--good)' : 'var(--bad)';
   const last = st.stats?.last;
   if (last) {
     dtHist.push(last.dt_ms); if (dtHist.length > 120) dtHist.shift();
@@ -179,11 +185,12 @@ function render(st) {
     $('mSpeed').textContent = `${last.speed_uu.toFixed(0)} uu/s (${(last.supersonic_ratio * 100).toFixed(0)}%)`;
     $('mRadius').textContent = `${last.turn_radius_uu.toFixed(1)} uu`;
     $('mLeak').textContent = `${last.torque_leakage_pct.toFixed(1)}%`;
+    $('mNewton').textContent = `${(last.omega_z || 0).toFixed(2)} r/s | ${((last.slip_ratio || 0) * 100).toFixed(1)}%`;
     $('coneBadge').textContent = last.speedflip_in_cone ? 'IN CONE' : `${last.speedflip_angle_deg.toFixed(0)}°`;
   }
   $('mMap').textContent = `${st.log_watcher?.map_name || 'Unknown'} (${st.log_watcher?.match_state || 'WAIT'})`;
   $('lutBadge').textContent = `LUT ${st.lut?.checksum_short || '-'}`;
-  $('hzBadge').textContent = `${(st.stats?.effective_hz || 0).toFixed(0)} Hz`;
+  $('hzBadge').textContent = engOn ? `${(st.stats?.effective_hz || 0).toFixed(0)} Hz` : 'PAUSED';
   drawCurve(st); drawPolar(st); drawDt();
 }
 
@@ -200,6 +207,15 @@ $('maneuver').addEventListener('change', (e) => postConfig({ maneuver: e.target.
 $('deadzone').addEventListener('input', (e) => { $('dzVal').textContent = e.target.value; postConfig({ deadzone: parseFloat(e.target.value) }); });
 $('exponent').addEventListener('input', (e) => { $('expVal').textContent = e.target.value; postConfig({ exponent: parseFloat(e.target.value) }); });
 $('tau_ms').addEventListener('input', (e) => { $('tauVal').textContent = e.target.value; postConfig({ tau_ms: parseFloat(e.target.value) }); });
+$('engineBtn').addEventListener('click', async () => {
+  const next = latestState ? latestState.engine_enabled === false : false;
+  const res = await fetch('/api/engine', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: next }) });
+  if (res.ok) {
+    const data = await res.json();
+    render(data);
+    $('status').textContent = data.engine_enabled ? 'ENGINE ON' : 'ENGINE OFF';
+  }
+});
 $('exportBtn').addEventListener('click', async () => {
   const res = await fetch('/api/export-lut', { method: 'POST' });
   if (res.ok) {
@@ -226,6 +242,7 @@ class WebScopeServer:
         get_state: Callable[[], dict],
         apply_config: Callable[[dict], dict],
         export_lut: Callable[[], dict],
+        set_engine_enabled: Callable[[bool], dict] | None = None,
         host: str = "127.0.0.1",
         port: int = 8765,
         stream_interval_s: float = 0.04,
@@ -233,6 +250,7 @@ class WebScopeServer:
         self._get_state = get_state
         self._apply_config = apply_config
         self._export_lut = export_lut
+        self._set_engine_enabled = set_engine_enabled
         self._host = host
         self._port = int(port)
         self._stream_interval_s = max(0.02, float(stream_interval_s))
@@ -311,6 +329,30 @@ class WebScopeServer:
                 if path == "/api/export-lut":
                     result = parent._export_lut()
                     self._send_json(result)
+                    return
+
+                if path == "/api/engine":
+                    try:
+                        length = int(self.headers.get("Content-Length", "0"))
+                    except ValueError:
+                        self._send_json({"error": "Invalid Content-Length"}, status=400)
+                        return
+                    if length < 0 or length > 4096:
+                        self._send_json({"error": "Payload too large"}, status=413)
+                        return
+                    body = self.rfile.read(length) if length > 0 else b"{}"
+                    try:
+                        payload = json.loads(body.decode("utf-8"))
+                        if not isinstance(payload, dict) or "enabled" not in payload:
+                            raise ValueError("JSON body must include boolean 'enabled'")
+                        enabled = bool(payload["enabled"])
+                        if parent._set_engine_enabled is not None:
+                            result = parent._set_engine_enabled(enabled)
+                        else:
+                            result = parent._apply_config({"engine_enabled": enabled})
+                        self._send_json(result)
+                    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+                        self._send_json({"error": str(exc)}, status=400)
                     return
 
                 if path == "/api/config":

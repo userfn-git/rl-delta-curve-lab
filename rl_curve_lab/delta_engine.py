@@ -21,6 +21,7 @@ from .curves import (
     turning_radius_uu,
 )
 from .lut_compiler import CompiledLUT, compile_lut, sample_lut
+from .newton_euler import NewtonEulerParams, NewtonEulerSolver
 
 
 @dataclass
@@ -59,6 +60,11 @@ class TickTelemetry:
     speedflip_in_cone: bool
     source_name: str
     map_name: str
+    omega_x: float = 0.0
+    omega_y: float = 0.0
+    omega_z: float = 0.0
+    slip_ratio: float = 0.0
+    newton_power_w: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -73,12 +79,14 @@ class DeltaCurveEngine:
         tau_s: float = 0.012,
         use_lut: bool = False,
         history_len: int = 256,
+        newton_params: NewtonEulerParams | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._config = config if config is not None else CurveConfig()
         self._tau_s = max(0.0, float(tau_s))
         self._use_lut = bool(use_lut)
         self._lut: CompiledLUT = compile_lut(self._config)
+        self._newton = NewtonEulerSolver(params=newton_params)
 
         self._tick_index = 0
         self._prev_ns: int | None = None
@@ -86,6 +94,7 @@ class DeltaCurveEngine:
         self._prev_pitch = 0.0
         self._prev_roll = 0.0
         self._prev_d_steer_dt = 0.0
+        self._prev_speed_uu = 0.0
 
         self._heading_rad = 0.0
         self._pos_x_uu = 0.0
@@ -125,6 +134,7 @@ class DeltaCurveEngine:
             self._prev_pitch = 0.0
             self._prev_roll = 0.0
             self._prev_d_steer_dt = 0.0
+            self._prev_speed_uu = 0.0
             self._heading_rad = 0.0
             self._pos_x_uu = 0.0
             self._pos_y_uu = 0.0
@@ -132,6 +142,7 @@ class DeltaCurveEngine:
             self._friction_bleed_count = 0
             self._cone_hit_count = 0
             self._last_telemetry = None
+            self._newton.reset()
 
     def update_config(self, updates: dict) -> CompiledLUT:
         """Thread-safely update CurveConfig / tau_s / use_lut and hot-recompile the 4096-LUT."""
@@ -243,6 +254,18 @@ class DeltaCurveEngine:
             leak_pct = torque_leakage_pct(s_steer, s_pitch, s_roll)
             cone = speedflip_cone_status(s_steer, s_pitch, cfg.dodge_deadzone)
 
+            # Passive symbolic Newton-Euler step: F = m * dv/dt, tau = I * dw/dt + w x (I w)
+            force_net = self._newton.params.mass * ((v - self._prev_speed_uu) / dt_s)
+            self._prev_speed_uu = v
+            ne = self._newton.step(
+                steer=s_steer,
+                pitch=s_pitch,
+                roll=s_roll,
+                speed_uu=v,
+                force_net=force_net,
+                dt_s=dt_s,
+            )
+
             self._prev_steer = s_steer
             self._prev_pitch = s_pitch
             self._prev_roll = s_roll
@@ -288,6 +311,11 @@ class DeltaCurveEngine:
                 speedflip_in_cone=cone["in_cone"],
                 source_name=source_name,
                 map_name=map_name,
+                omega_x=ne.wx,
+                omega_y=ne.wy,
+                omega_z=ne.wz,
+                slip_ratio=ne.slip_ratio,
+                newton_power_w=ne.mechanical_power,
             )
             self._last_telemetry = tel
             return tel

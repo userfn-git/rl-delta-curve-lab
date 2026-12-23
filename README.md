@@ -65,6 +65,7 @@ For normalized post-deadzone magnitude $a \in [0, 1]$, every family preserves $f
 | `s_curve` | $(1 - b)\,a^p + b\,s(a^p)$, $s(u) = u^2(3 - 2u)$ | Fine micro-dribble control near center with smooth mid-ramp |
 | `dual_zone` | Piecewise power curve joined at knee $(k_x, k_y)$ | Low-sensitivity center zone + aggressive outer flick zone |
 | `cubic_bezier` | 28-step bisection solving $B_x(t) = a$, returning $B_y(t)$ | Custom designer-shaped response curves |
+| `newton_poly` | $N(a) = \sum_{j=0}^{k} f[x_0,\dots,x_j]\prod_{i=0}^{j-1}(a - x_i)$ (Horner form) | Purely symbolic Newton divided-difference interpolation over arbitrary knots |
 
 ### 3. Exact `dt`-Invariant Exponential Filter & Derivatives
 
@@ -87,7 +88,22 @@ $$
 \ddot{y}_k = \frac{\dot{y}_k - \dot{y}_{k-1}}{\Delta t}
 $$
 
-### 4. Rocket League Ground Kinematics & Diagnostics
+### 4. Symbolic 3D Newton–Euler Rigid-Body Dynamics (`rl_curve_lab/newton_euler.py`)
+
+With symbolic parameters $(m, \mathbf{I}=(I_x,I_y,I_z), \mathbf{G}, \boldsymbol{\zeta}, \omega_{\max}, c_{\text{slip}})$:
+
+$$
+\mathbf{F} = m\dot{\mathbf{v}},
+\qquad
+\boldsymbol{\tau} = \mathbf{G}\mathbf{u},
+\qquad
+\mathbf{I}\dot{\boldsymbol{\omega}} = \boldsymbol{\tau} - \boldsymbol{\omega}\times(\mathbf{I}\boldsymbol{\omega})
+$$
+
+- Driven axes advance with RK2 midpoint integration; zero-torque axes decay with exact `dt`-invariant damping $\omega_i \leftarrow \omega_i e^{-\zeta_i \Delta t}$.
+- Outputs angular velocity $\boldsymbol{\omega}$, linear momentum $p = m v$, lateral slip ratio $\frac{v_{\text{side}}}{v_{\text{side}} + |v|}$, and mechanical power $P = F_{\text{net}} v + \boldsymbol{\tau}\cdot\boldsymbol{\omega}$.
+
+### 5. Rocket League Ground Kinematics & Diagnostics
 
 - **Piecewise-Linear Steering Curvature $\kappa(v)$** over `0..2300 uu/s` knots (`0.00690` down to `0.00088` `1/uu`) and minimum turning radius:
   $$R(v) = \frac{1}{\kappa(v)}$$
@@ -168,6 +184,8 @@ The bootstrapper automatically:
 | `--open-browser` | off | Open Web Scope URL in the default browser after the server binds |
 | `--headless-demo` | off | Run non-interactive simulation and print JSON summary |
 | `--duration` | none | Auto-stop cleanly after `N` seconds |
+| `--udp-port` | `9090` | Passive localhost UDP telemetry bridge port (`0` disables UDP) |
+| `--no-bridge` | off | Disable passive UDP/JSON telemetry bridge |
 | `--export-lut-only` | off | Compile and export `.json`/`.hpp`/`.rs`/`.lua` LUT files then exit |
 
 ---
@@ -178,21 +196,33 @@ Bound strictly to `127.0.0.1:<port>` (never exposed to LAN/WAN):
 
 | Method & Endpoint | Description |
 |-------------------|-------------|
-| `GET /` | Offline-capable HTML5 Canvas Live Monitor (curve, 2D polar cone, `dt` + `d/dt`) |
-| `GET /api/state` | Current config, LUT metadata, rolling `dt` stats, `Launch.log` state, curve points |
+| `GET /` | Offline-capable HTML5 Canvas Live Monitor (curve, 2D polar cone, `dt` + `d/dt`, Newton `ωz`/slip) |
+| `GET /api/state` | Current config, `engine_enabled`, bridge stats, LUT metadata, rolling `dt` stats, `Launch.log` state |
 | `GET /api/stream` | Server-Sent Events (`text/event-stream`) pushing JSON snapshots at ~25 Hz |
 | `POST /api/config` | Validate and hot-reload curve/filter/preset parameters (recompiles 4096-LUT) |
+| `POST /api/engine` | Toggle passive engine stepping, logging, and telemetry bridge (`{"enabled": true\|false}`) |
 | `POST /api/export-lut` | Write `.json`, `.hpp`, `.rs`, and `.lua` LUT files into `exports/` |
 
 ```powershell
+# Pause / Resume passive engine & telemetry bridge
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/engine" `
+  -ContentType "application/json" -Body '{"enabled":false}'
+
 # Hot-reload curve config via PowerShell
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/config" `
   -ContentType "application/json" `
-  -Body '{"family":"s_curve","exponent":1.65,"tau_ms":16}'
+  -Body '{"family":"newton_poly","tau_ms":16}'
 
 # Trigger 4096-LUT export
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/api/export-lut"
 ```
+
+---
+
+## Passive Telemetry Bridge & Pure Lua Module
+
+- **Outbound Bridge (`rl_curve_lab/telemetry_bridge.py`):** Publishes compact JSON telemetry strictly over localhost UDP (`127.0.0.1:9090`) and atomically updates `logs/newton_bridge_state.json` (`ts`, `event`, `engine`, `curve_family`, `speed_uu`, `dt_ms`, `omega`, `slip_ratio`, `power_w`, `speedflip_in_cone`, `map_name`).
+- **Pure Lua Math (`lua/newton_curve_bridge.lua`):** Zero-FFI portable Lua 5.4 / LuaJIT module providing symbolic `divided_differences`, `eval_newton_poly`, `step_newton_euler`, and `sample_lut` (zero `SendInput` or OS hooks).
 
 ---
 
@@ -230,16 +260,20 @@ rl-delta-curve-lab/
 ├── bootstrap_windows.ps1           # Zero-Admin Windows .venv bootstrapper & launcher
 ├── build_windows_bundle.py         # Single-file SHA-256 self-extracting bundle builder
 ├── pyproject.toml                  # Zero-dependency PEP 621 metadata
+├── lua/
+│   └── newton_curve_bridge.lua     # Pure portable Lua symbolic Newton/Newton-Euler/LUT module
 ├── rl_curve_lab/
 │   ├── __init__.py                 # Package public API
-│   ├── curves.py                   # Odd-symmetric curves, 2D deadzones, RL kinematics
+│   ├── curves.py                   # Odd-symmetric curves (incl. newton_poly), 2D deadzones, RL kinematics
+│   ├── newton_euler.py             # Purely symbolic 3D Newton-Euler RK2 solver
 │   ├── lut_compiler.py             # 4096-LUT compiler & JSON/HPP/Rust/Lua exporters
 │   ├── delta_engine.py             # Thread-safe dt-invariant engine & RK2 integration
 │   ├── sources.py                  # Read-only XInput reader, simulator, Launch.log watcher
 │   ├── telemetry.py                # 512-sample ring buffer & rotating JSONL logger
+│   ├── telemetry_bridge.py         # Passive loopback UDP + atomic JSON bridge publisher
 │   ├── tui_monitor.py              # Zero-dependency ANSI dashboard + Win32 VT100 helper
 │   ├── web_scope.py                # Localhost HTTP/SSE Live Scope server
-│   └── supervisor.py               # Lifecycle coordinator & graceful shutdown
+│   └── supervisor.py               # Lifecycle coordinator, Engine ON/OFF & graceful shutdown
 ├── exports/                        # Precompiled 4096-LUT (.json, .hpp, .rs, .lua)
 ├── dist/
 │   └── RL-Delta-Curve-Lab-Setup.ps1 # Single-file zero-Admin Windows bundle

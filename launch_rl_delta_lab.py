@@ -30,6 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tau-ms", type=float, default=12.0, help="dt-invariant smoothing time constant (ms)")
     p.add_argument("--use-lut", action="store_true", help="Evaluate axes via 4096-LUT interpolation")
     p.add_argument("--port", type=int, default=8765, help="Localhost Web Scope port (0 = ephemeral)")
+    p.add_argument("--udp-port", type=int, default=9090, help="Passive localhost UDP telemetry bridge port (0 = disabled)")
+    p.add_argument("--no-bridge", action="store_true", help="Disable passive UDP/JSON telemetry bridge")
     p.add_argument("--log-path", type=str, default=None, help="Custom path to Rocket League Launch.log")
     p.add_argument("--root-dir", type=str, default=None, help="Output root dir for exports/ and logs/")
     p.add_argument("--no-tui", action="store_true", help="Disable ANSI terminal dashboard")
@@ -83,6 +85,8 @@ def main(argv: list[str] | None = None) -> int:
         target_hz=args.hz,
         use_lut=args.use_lut,
         port=args.port,
+        udp_port=args.udp_port,
+        enable_bridge=not args.no_bridge,
         log_path=args.log_path,
         enable_tui=enable_tui,
         enable_web=enable_web,

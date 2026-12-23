@@ -14,12 +14,13 @@ from .delta_engine import DeltaCurveEngine
 from .lut_compiler import export_lut_bundle
 from .sources import MANEUVER_PRESETS, LaunchLogWatcher, ManeuverSimulator, XInputReader
 from .telemetry import TelemetryRingLogger
+from .telemetry_bridge import TelemetryBridge
 from .tui_monitor import enable_windows_ansi, render_dashboard_frame
 from .web_scope import WebScopeServer
 
 
 class LabSupervisor:
-    """Coordinates passive curve engine, XInput/sim, Launch.log watcher, Web Scope, and TUI."""
+    """Coordinates passive curve engine, XInput/sim, Launch.log watcher, Bridge, Web Scope, and TUI."""
 
     def __init__(
         self,
@@ -32,6 +33,9 @@ class LabSupervisor:
         target_hz: int = 240,
         use_lut: bool = False,
         port: int = 8765,
+        udp_port: int = 9090,
+        enable_bridge: bool = True,
+        engine_enabled: bool = True,
         log_path: Path | str | None = None,
         enable_tui: bool = True,
         enable_web: bool = True,
@@ -47,6 +51,7 @@ class LabSupervisor:
         self._enable_tui = bool(enable_tui)
         self._enable_web = bool(enable_web)
         self._open_browser = bool(open_browser)
+        self._engine_enabled = bool(engine_enabled)
         self._duration_s = float(duration_s) if duration_s is not None else None
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -60,12 +65,50 @@ class LabSupervisor:
         self.xinput = XInputReader(controller_index=0)
         self.log_watcher = LaunchLogWatcher(log_path=log_path)
         self.logger = TelemetryRingLogger(log_dir=self.logs_dir)
+        self.bridge = TelemetryBridge(
+            state_path=self.logs_dir / "newton_bridge_state.json",
+            udp_host="127.0.0.1",
+            udp_port=udp_port,
+            min_interval_s=0.05,
+            enabled=enable_bridge,
+        )
         self.web_scope: WebScopeServer | None = None
         self._web_url: str | None = None
 
         self._engine_thread: threading.Thread | None = None
         self._watcher_thread: threading.Thread | None = None
         self._start_time_s = 0.0
+
+    def _build_bridge_payload(self, event: str, tel_dict: dict | None = None) -> dict:
+        cfg = self.engine.config
+        last = tel_dict if tel_dict is not None else (self.engine.stats_snapshot().get("last") or {})
+        with self._lock:
+            enabled = self._engine_enabled
+        return {
+            "ts": time.strftime("%H:%M:%S"),
+            "event": event,
+            "engine": enabled,
+            "curve_family": cfg.family,
+            "exponent": cfg.exponent,
+            "speed_uu": round(float(last.get("speed_uu", 0.0)), 2),
+            "dt_ms": round(float(last.get("dt_ms", 0.0)), 4),
+            "omega": [
+                round(float(last.get("omega_x", 0.0)), 4),
+                round(float(last.get("omega_y", 0.0)), 4),
+                round(float(last.get("omega_z", 0.0)), 4),
+            ],
+            "slip_ratio": round(float(last.get("slip_ratio", 0.0)), 5),
+            "power_w": round(float(last.get("newton_power_w", 0.0)), 2),
+            "speedflip_in_cone": bool(last.get("speedflip_in_cone", False)),
+            "map_name": self.log_watcher.map_name,
+        }
+
+    def set_engine_enabled(self, enabled: bool) -> dict:
+        """Pause or resume passive engine stepping, logging, and outbound telemetry bridge."""
+        with self._lock:
+            self._engine_enabled = bool(enabled)
+        self.bridge.publish(self._build_bridge_payload("ACTIVE" if enabled else "PAUSED"), force=True)
+        return self.get_state_snapshot()
 
     def export_current_lut(self) -> dict:
         lut = self.engine.lut
@@ -88,8 +131,10 @@ class LabSupervisor:
                 self._target_hz = int(clamp(float(patch["target_hz"]), 10.0, 1000.0))
             if "mode" in patch and patch["mode"] in ("auto", "sim", "xinput"):
                 self.mode = str(patch["mode"])
+            if "engine_enabled" in patch:
+                self._engine_enabled = bool(patch["engine_enabled"])
             engine_patch = {
-                k: v for k, v in patch.items() if k not in ("maneuver", "target_hz", "mode")
+                k: v for k, v in patch.items() if k not in ("maneuver", "target_hz", "mode", "engine_enabled")
             }
             if engine_patch:
                 self.engine.update_config(engine_patch)
@@ -101,9 +146,11 @@ class LabSupervisor:
             maneuver = self.simulator.preset
             mode = self.mode
             web_url = self._web_url
+            engine_enabled = self._engine_enabled
         return {
             "mode": mode,
             "maneuver": maneuver,
+            "engine_enabled": engine_enabled,
             "target_hz": target_hz,
             "tau_ms": self.engine.tau_s * 1000.0,
             "use_lut": self.engine.use_lut,
@@ -111,6 +158,7 @@ class LabSupervisor:
             "lut": self.engine.lut.metadata(),
             "stats": self.engine.stats_snapshot(),
             "log_watcher": self.log_watcher.status(),
+            "bridge": self.bridge.status(),
             "web_url": web_url,
             "curve_points": self.engine.sample_curve_points(81),
             "python_executable": sys.executable,
@@ -137,6 +185,11 @@ class LabSupervisor:
         while not self._stop_event.is_set():
             with self._lock:
                 hz = self._target_hz
+                enabled = self._engine_enabled
+            if not enabled:
+                self._stop_event.wait(0.05)
+                next_tick = time.perf_counter()
+                continue
             period = 1.0 / float(hz)
             now = time.perf_counter()
             elapsed = now - t0
@@ -149,7 +202,9 @@ class LabSupervisor:
                 source_name=sample.source_name,
                 map_name=self.log_watcher.map_name,
             )
-            self.logger.record(tel.to_dict())
+            tel_dict = tel.to_dict()
+            self.logger.record(tel_dict)
+            self.bridge.publish(self._build_bridge_payload("TICK", tel_dict))
 
             next_tick += period
             remaining = next_tick - time.perf_counter()
@@ -178,12 +233,14 @@ class LabSupervisor:
         export_info = self.export_current_lut()
         # Initial passive Launch.log read
         self.log_watcher.poll()
+        self.bridge.publish(self._build_bridge_payload("START"), force=True)
 
         if self._enable_web:
             self.web_scope = WebScopeServer(
                 get_state=self.get_state_snapshot,
                 apply_config=self.apply_config,
                 export_lut=self.export_current_lut,
+                set_engine_enabled=self.set_engine_enabled,
                 host="127.0.0.1",
                 port=port,
             )
@@ -236,17 +293,23 @@ class LabSupervisor:
             if prev_sigterm is not None:
                 signal.signal(signal.SIGTERM, prev_sigterm)
 
+            self.bridge.publish(self._build_bridge_payload("SHUTDOWN"), force=True)
+            bridge_status = self.bridge.status()
+            self.bridge.close()
+
             elapsed_total = time.monotonic() - self._start_time_s
             summary = {
                 "runtime_s": round(elapsed_total, 4),
                 "mode": self.mode,
                 "maneuver": self.simulator.preset,
+                "engine_enabled": self._engine_enabled,
                 "target_hz": self._target_hz,
                 "tau_ms": self.engine.tau_s * 1000.0,
                 "lut": self.engine.lut.metadata(),
                 "exports": export_info["files"],
                 "stats": self.engine.stats_snapshot(),
                 "log_watcher": self.log_watcher.status(),
+                "bridge": bridge_status,
                 "python_executable": sys.executable,
                 "python_prefix": sys.prefix,
             }

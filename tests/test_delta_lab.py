@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -25,8 +26,10 @@ from rl_curve_lab.curves import (
     VALID_CURVE_FAMILIES,
     CurveConfig,
     apply_deadzone_2d,
+    eval_newton_polynomial,
     evaluate_curve_1d,
     evaluate_stick_2d,
+    newton_divided_differences,
     speedflip_cone_status,
     steering_curvature,
     supersonic_ratio,
@@ -35,8 +38,10 @@ from rl_curve_lab.curves import (
 )
 from rl_curve_lab.delta_engine import DeltaCurveEngine
 from rl_curve_lab.lut_compiler import LUT_SIZE, compile_lut, export_lut_bundle, sample_lut
+from rl_curve_lab.newton_euler import NewtonEulerParams, NewtonEulerSolver
 from rl_curve_lab.sources import LaunchLogWatcher
 from rl_curve_lab.supervisor import LabSupervisor
+from rl_curve_lab.telemetry_bridge import TelemetryBridge
 from rl_curve_lab.web_scope import WebScopeServer
 
 
@@ -287,6 +292,135 @@ class TestLogWatcherWebAndBundle(unittest.TestCase):
                 "rl_curve_lab/web_scope.py",
             ):
                 self.assertIn(req_file, names)
+
+
+class TestNewtonAndBridge(unittest.TestCase):
+    def test_newton_divided_differences_exactness_and_lut(self) -> None:
+        # Exact polynomial p(x) = x^3 - 0.5*x^2 + 0.5*x
+        xs = [0.0, 0.25, 0.5, 0.75, 1.0]
+        ys = [x**3 - 0.5 * x**2 + 0.5 * x for x in xs]
+        coeffs = newton_divided_differences(xs, ys)
+        for x, y in zip(xs, ys):
+            self.assertLess(abs(eval_newton_polynomial(x, xs, coeffs) - y), 1e-12)
+        for test_x in (0.12, 0.37, 0.63, 0.88):
+            expected = test_x**3 - 0.5 * test_x**2 + 0.5 * test_x
+            self.assertLess(abs(eval_newton_polynomial(test_x, xs, coeffs) - expected), 1e-12)
+
+        cfg = CurveConfig(family="newton_poly", deadzone=0.05)
+        self.assertEqual(evaluate_curve_1d(0.0, cfg), 0.0)
+        self.assertAlmostEqual(evaluate_curve_1d(0.6, cfg), -evaluate_curve_1d(-0.6, cfg), places=9)
+        lut_dz = compile_lut(cfg, size=LUT_SIZE)
+        self.assertLess(lut_dz.max_abs_error, 1e-4)
+        # On the smooth domain without deadzone corner discontinuity, error is ~4.2e-8
+        lut_smooth = compile_lut(CurveConfig(family="newton_poly", deadzone=0.0), size=LUT_SIZE)
+        self.assertLess(lut_smooth.max_abs_error, 1e-6)
+
+    def test_newton_euler_zero_gyro_and_dt_invariant_damping(self) -> None:
+        # Isotropic inertia => omega x (I * omega) == 0 identically
+        iso = NewtonEulerParams(
+            mass=100.0,
+            inertia=(40.0, 40.0, 40.0),
+            torque_gain=(200.0, 200.0, 200.0),
+            damping=(8.0, 8.0, 8.0),
+            max_omega=10.0,
+            side_slip_scale=0.2,
+        )
+        solver = NewtonEulerSolver(params=iso)
+        solver.reset(wx=1.2, wy=-0.8, wz=0.5)
+        st = solver.step(steer=0.4, pitch=0.3, roll=-0.2, speed_uu=1200.0, force_net=0.0, dt_s=0.005)
+        self.assertAlmostEqual(st.gyro_x, 0.0, places=12)
+        self.assertAlmostEqual(st.gyro_y, 0.0, places=12)
+        self.assertAlmostEqual(st.gyro_z, 0.0, places=12)
+
+        # Zero-torque exponential damping must be dt-invariant across 60/120/240/1000 Hz
+        total_t = 0.2
+        zeta = 6.0
+        expected = 3.0 * math.exp(-zeta * total_t)
+        for hz in (60, 120, 240, 1000):
+            p = NewtonEulerParams(
+                mass=180.0,
+                inertia=(55.0, 75.0, 85.0),
+                torque_gain=(380.0, 180.0, 460.0),
+                damping=(zeta, zeta, zeta),
+                max_omega=5.5,
+                side_slip_scale=0.18,
+            )
+            s = NewtonEulerSolver(params=p)
+            s.reset(wx=3.0, wy=3.0, wz=3.0)
+            dt = total_t / hz
+            for _ in range(hz):
+                out = s.step(0.0, 0.0, 0.0, 1500.0, 0.0, dt)
+            self.assertLess(abs(out.wx - expected), 1e-10, f"Damping drift at {hz} Hz")
+            self.assertLess(abs(out.wz - expected), 1e-10, f"Damping drift at {hz} Hz")
+
+    def test_telemetry_bridge_udp_and_atomic_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            recv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            recv.bind(("127.0.0.1", 0))
+            recv.settimeout(2.0)
+            udp_port = recv.getsockname()[1]
+            state_file = Path(tmp) / "newton_bridge_state.json"
+            bridge = TelemetryBridge(state_path=state_file, udp_host="127.0.0.1", udp_port=udp_port, min_interval_s=0.0)
+            try:
+                payload = {"ts": "12:00:00", "event": "TICK", "engine": True, "curve_family": "newton_poly"}
+                self.assertTrue(bridge.publish(payload, force=True))
+                raw_pkt, _ = recv.recvfrom(4096)
+                decoded_pkt = json.loads(raw_pkt.decode("utf-8"))
+                self.assertEqual(decoded_pkt["curve_family"], "newton_poly")
+                self.assertTrue(state_file.is_file())
+                decoded_file = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertEqual(decoded_file["event"], "TICK")
+                self.assertEqual(decoded_file["engine"], True)
+            finally:
+                bridge.close()
+                recv.close()
+
+    def test_web_scope_engine_toggle_endpoint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = LabSupervisor(root_dir=tmp, mode="sim", enable_tui=False, enable_web=False, udp_port=0)
+            server = WebScopeServer(
+                get_state=sup.get_state_snapshot,
+                apply_config=sup.apply_config,
+                export_lut=sup.export_current_lut,
+                set_engine_enabled=sup.set_engine_enabled,
+                host="127.0.0.1",
+                port=0,
+            )
+            url = server.start()
+            try:
+                off_req = request.Request(
+                    f"{url}/api/engine",
+                    data=json.dumps({"enabled": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                off_res = json.loads(request.urlopen(off_req, timeout=3).read().decode("utf-8"))
+                self.assertFalse(off_res["engine_enabled"])
+                bridge_json = json.loads((Path(tmp) / "logs" / "newton_bridge_state.json").read_text(encoding="utf-8"))
+                self.assertEqual(bridge_json["event"], "PAUSED")
+                self.assertFalse(bridge_json["engine"])
+
+                on_req = request.Request(
+                    f"{url}/api/engine",
+                    data=json.dumps({"enabled": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                on_res = json.loads(request.urlopen(on_req, timeout=3).read().decode("utf-8"))
+                self.assertTrue(on_res["engine_enabled"])
+            finally:
+                server.stop()
+                sup.bridge.close()
+                sup.logger.close()
+
+    def test_pure_lua_module_has_symbolic_math_and_no_injection_tokens(self) -> None:
+        lua_path = ROOT_DIR / "lua" / "newton_curve_bridge.lua"
+        self.assertTrue(lua_path.is_file())
+        content = lua_path.read_text(encoding="utf-8")
+        for symbol in ("M.divided_differences", "M.eval_newton_poly", "M.step_newton_euler", "M.sample_lut"):
+            self.assertIn(symbol, content)
+        for forbidden in ("SendInput", "SetWindowsHookEx", "keybd_event", "mouse_event", "WriteProcessMemory"):
+            self.assertNotIn(forbidden, content)
 
 
 if __name__ == "__main__":
