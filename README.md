@@ -132,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -OpenBrowser
 ### Option 2 — Single-File Zero-Admin Bundle (No `git` Required)
 
 ```powershell
-Invoke-WebRequest "https://raw.githubusercontent.com/userfn-git/rl-delta-curve-lab/main/dist/RL-Delta-Curve-Lab-Setup.ps1" -OutFile "RL-Delta-Curve-Lab-Setup.ps1"
+Invoke-WebRequest "https://raw.githubusercontent.com/userfn-git/rl-delta-curve-lab/HEAD/dist/RL-Delta-Curve-Lab-Setup.ps1" -OutFile "RL-Delta-Curve-Lab-Setup.ps1"
 powershell -ExecutionPolicy Bypass -File .\RL-Delta-Curve-Lab-Setup.ps1 -OpenBrowser
 ```
 
