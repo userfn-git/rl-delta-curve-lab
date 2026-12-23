@@ -1,0 +1,21 @@
+# Isolated virtual environment
+.venv/
+venv/
+
+# Python bytecode & packaging artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+build/
+
+# Runtime telemetry logs
+logs/
+
+# Test & editor caches
+.pytest_cache/
+.coverage
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
