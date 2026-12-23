@@ -1,0 +1,14 @@
+{
+  "player_name": "CustomPro",
+  "source": "Paste exact values from Liquipedia (no fabricated defaults)",
+  "notes": "Load with: python launch_rl_delta_lab.py --profile-json profiles/my_player.json",
+  "deadzone": 0.05,
+  "dodge_deadzone": 0.50,
+  "deadzone_shape": "cross",
+  "steering_sensitivity": 1.0,
+  "aerial_sensitivity": 1.0,
+  "curve": "speed_exp",
+  "exp_k": 2.5,
+  "speed_coupling": 2.5,
+  "tau_ms": 0.0
+}

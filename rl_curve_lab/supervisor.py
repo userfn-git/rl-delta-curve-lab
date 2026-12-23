@@ -12,24 +12,35 @@ import webbrowser
 from .curves import CurveConfig, clamp
 from .delta_engine import DeltaCurveEngine
 from .lut_compiler import export_lut_bundle
-from .sources import MANEUVER_PRESETS, LaunchLogWatcher, ManeuverSimulator, XInputReader
+from .replay_pipeline import ReplayPipelineWatcher
+from .sources import (
+    MANEUVER_PRESETS,
+    LaunchLogWatcher,
+    ManeuverSimulator,
+    RawSample,
+    TAInputKbmReader,
+    XInputReader,
+)
+from .tainput_sync import TAInputSyncWatcher, export_sync_snippet
 from .telemetry import TelemetryRingLogger
 from .telemetry_bridge import TelemetryBridge
 from .tui_monitor import enable_windows_ansi, render_dashboard_frame
 from .web_scope import WebScopeServer
 
+VALID_MODES: tuple[str, ...] = ("live", "auto", "xinput", "kbm", "sim")
+
 
 class LabSupervisor:
-    """Coordinates passive curve engine, XInput/sim, Launch.log watcher, Bridge, Web Scope, and TUI."""
+    """Coordinates passive curve engine, XInput/KBM/sim, Launch.log, TAInput.ini sync, Replay pipeline, Bridge, UI & TUI."""
 
     def __init__(
         self,
         *,
         root_dir: Path | str = ".",
-        mode: str = "auto",
+        mode: str = "live",
         maneuver: str = "speedflip",
         curve_config: CurveConfig | None = None,
-        tau_ms: float = 12.0,
+        tau_ms: float = 0.0,
         target_hz: int = 240,
         use_lut: bool = False,
         port: int = 8765,
@@ -37,22 +48,29 @@ class LabSupervisor:
         enable_bridge: bool = True,
         engine_enabled: bool = True,
         log_path: Path | str | None = None,
+        tainput_path: Path | str | None = None,
+        demos_dir: Path | str | None = None,
+        replay_action: str = "move",
+        profile_name: str = "",
         enable_tui: bool = True,
         enable_web: bool = True,
         open_browser: bool = False,
+        on_web_started=None,
         duration_s: float | None = None,
     ) -> None:
         self.root_dir = Path(root_dir).resolve()
         self.exports_dir = self.root_dir / "exports"
         self.logs_dir = self.root_dir / "logs"
 
-        self.mode = mode if mode in ("auto", "sim", "xinput") else "auto"
+        self.mode = mode if mode in VALID_MODES else "live"
         self._target_hz = max(10, min(1000, int(target_hz)))
         self._enable_tui = bool(enable_tui)
         self._enable_web = bool(enable_web)
         self._open_browser = bool(open_browser)
+        self._on_web_started = on_web_started
         self._engine_enabled = bool(engine_enabled)
         self._duration_s = float(duration_s) if duration_s is not None else None
+        self._profile_name = str(profile_name)
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
 
@@ -63,7 +81,16 @@ class LabSupervisor:
         )
         self.simulator = ManeuverSimulator(preset=maneuver)
         self.xinput = XInputReader(controller_index=0)
+        self.kbm = TAInputKbmReader()
         self.log_watcher = LaunchLogWatcher(log_path=log_path)
+        self.tainput = TAInputSyncWatcher(custom_path=tainput_path)
+        self.replay_pipeline = ReplayPipelineWatcher(
+            demos_dir=demos_dir,
+            archive_dir=self.root_dir / "replays" / "archive",
+            exports_dir=self.exports_dir / "replays",
+            action=replay_action,
+            settle_polls=2,
+        )
         self.logger = TelemetryRingLogger(log_dir=self.logs_dir)
         self.bridge = TelemetryBridge(
             state_path=self.logs_dir / "newton_bridge_state.json",
@@ -79,6 +106,26 @@ class LabSupervisor:
         self._watcher_thread: threading.Thread | None = None
         self._start_time_s = 0.0
 
+    def _sync_tainput_once(self) -> bool:
+        changed, profile = self.tainput.poll()
+        if changed and profile is not None and profile.exists:
+            patch = self.tainput.to_curve_patch(profile)
+            if patch:
+                self.engine.update_config(patch)
+            if profile.pc_bindings:
+                self.kbm.update_bindings(profile.pc_bindings)
+            export_sync_snippet(self.engine.config, self.engine.tau_s * 1000.0, profile, self.exports_dir)
+            return True
+        return False
+
+    def scan_replays_now(self) -> dict:
+        """Trigger an immediate replay scan/move/parse/export cycle and return pipeline status."""
+        newly = self.replay_pipeline.scan_once()
+        return {
+            "newly_processed": newly,
+            "replays": self.replay_pipeline.status(),
+        }
+
     def _build_bridge_payload(self, event: str, tel_dict: dict | None = None) -> dict:
         cfg = self.engine.config
         last = tel_dict if tel_dict is not None else (self.engine.stats_snapshot().get("last") or {})
@@ -88,8 +135,10 @@ class LabSupervisor:
             "ts": time.strftime("%H:%M:%S"),
             "event": event,
             "engine": enabled,
+            "mode": self.mode,
             "curve_family": cfg.family,
             "exponent": cfg.exponent,
+            "effective_exp_k": round(float(last.get("effective_exp_k", 0.0)), 4),
             "speed_uu": round(float(last.get("speed_uu", 0.0)), 2),
             "dt_ms": round(float(last.get("dt_ms", 0.0)), 4),
             "omega": [
@@ -97,11 +146,23 @@ class LabSupervisor:
                 round(float(last.get("omega_y", 0.0)), 4),
                 round(float(last.get("omega_z", 0.0)), 4),
             ],
+            "rl_omega": [
+                round(float(last.get("rl_air_wx", 0.0)), 4),
+                round(float(last.get("rl_air_wy", 0.0)), 4),
+                round(float(last.get("rl_air_wz", 0.0)), 4),
+            ],
+            "rl_omega_norm": round(float(last.get("rl_omega_norm", 0.0)), 4),
+            "rl_throttle_accel": round(float(last.get("rl_throttle_accel", 0.0)), 2),
+            "rl_boost_amount": round(float(last.get("rl_boost_amount", 100.0)), 2),
+            "rl_pos_z": round(float(last.get("rl_pos_z", 0.0)), 2),
+            "rl_dodge_active": bool(last.get("rl_dodge_active", False)),
+            "rl_flip_cancel": bool(last.get("rl_flip_cancel", False)),
             "slip_ratio": round(float(last.get("slip_ratio", 0.0)), 5),
             "power_w": round(float(last.get("newton_power_w", 0.0)), 2),
             "drag_force_n": round(float(last.get("drag_force_n", 0.0)), 3),
             "drag_power_w": round(float(last.get("drag_power_w", 0.0)), 2),
             "speedflip_in_cone": bool(last.get("speedflip_in_cone", False)),
+            "tainput_synced": bool(self.tainput.status().get("exists", False)),
             "map_name": self.log_watcher.map_name,
         }
 
@@ -115,11 +176,18 @@ class LabSupervisor:
     def export_current_lut(self) -> dict:
         lut = self.engine.lut
         paths = export_lut_bundle(lut, self.exports_dir)
+        snippet_path = export_sync_snippet(
+            self.engine.config,
+            self.engine.tau_s * 1000.0,
+            self.tainput.profile,
+            self.exports_dir,
+        )
         return {
             "checksum_sha256": lut.checksum_sha256,
             "checksum_short": lut.checksum_sha256[:12],
             "max_abs_error": lut.max_abs_error,
             "files": [str(p) for p in paths],
+            "snippet_path": str(snippet_path),
         }
 
     def apply_config(self, patch: dict) -> dict:
@@ -131,12 +199,16 @@ class LabSupervisor:
                 self.simulator.preset = preset
             if "target_hz" in patch:
                 self._target_hz = int(clamp(float(patch["target_hz"]), 10.0, 1000.0))
-            if "mode" in patch and patch["mode"] in ("auto", "sim", "xinput"):
+            if "mode" in patch and patch["mode"] in VALID_MODES:
                 self.mode = str(patch["mode"])
             if "engine_enabled" in patch:
                 self._engine_enabled = bool(patch["engine_enabled"])
+            if patch.get("refill_boost"):
+                self.engine.refill_boost()
             engine_patch = {
-                k: v for k, v in patch.items() if k not in ("maneuver", "target_hz", "mode", "engine_enabled")
+                k: v
+                for k, v in patch.items()
+                if k not in ("maneuver", "target_hz", "mode", "engine_enabled", "refill_boost")
             }
             if engine_patch:
                 self.engine.update_config(engine_patch)
@@ -149,39 +221,80 @@ class LabSupervisor:
             mode = self.mode
             web_url = self._web_url
             engine_enabled = self._engine_enabled
+            profile_name = self._profile_name
+        stats = self.engine.stats_snapshot()
+        last = stats.get("last") or {}
+        cur_speed = float(last.get("speed_uu", self.engine.config.reference_speed_uu))
         from . import __version__
+
         return {
             "version": __version__,
             "mode": mode,
             "maneuver": maneuver,
+            "profile_name": profile_name,
             "engine_enabled": engine_enabled,
             "target_hz": target_hz,
             "tau_ms": self.engine.tau_s * 1000.0,
             "use_lut": self.engine.use_lut,
             "config": self.engine.config.to_dict(),
             "lut": self.engine.lut.metadata(),
-            "stats": self.engine.stats_snapshot(),
+            "stats": stats,
             "log_watcher": self.log_watcher.status(),
+            "tainput": self.tainput.status(),
+            "replays": self.replay_pipeline.status(),
             "bridge": self.bridge.status(),
             "web_url": web_url,
-            "curve_points": self.engine.sample_curve_points(81),
+            "curve_points": self.engine.sample_curve_points(81, speed_uu=cur_speed),
             "python_executable": sys.executable,
             "python_prefix": sys.prefix,
         }
 
-    def _poll_source(self, elapsed_s: float):
+    def _idle_sample(self) -> RawSample:
+        return RawSample(
+            steer=0.0,
+            pitch=0.0,
+            roll=0.0,
+            speed_uu=0.0,
+            source_name="live:idle",
+            throttle=0.0,
+            boost=False,
+            brake=False,
+            jump=False,
+            dodge=False,
+            airborne=False,
+            speed_is_integrated=True,
+        )
+
+    def _poll_source(self, elapsed_s: float) -> RawSample:
         if self.mode == "sim":
             return self.simulator.sample(elapsed_s)
+
         if self.mode == "xinput":
             sample = self.xinput.poll()
-            if sample is not None:
-                return sample
-            return self.simulator.sample(elapsed_s)
-        # auto: prefer passive XInput when live controller is connected
-        sample = self.xinput.poll()
-        if sample is not None:
-            return sample
-        return self.simulator.sample(elapsed_s)
+            return sample if sample is not None else self._idle_sample()
+
+        if self.mode == "kbm":
+            sample = self.kbm.poll()
+            return sample if sample is not None else self._idle_sample()
+
+        # live / auto: ZERO fake sine-wave fallback!
+        pad = self.xinput.poll()
+        kbm = self.kbm.poll()
+        if pad is not None:
+            pad_active = (
+                abs(pad.steer) > 0.03
+                or abs(pad.pitch) > 0.03
+                or abs(pad.roll) > 0.03
+                or abs(pad.throttle) > 0.03
+                or pad.boost
+                or pad.jump
+                or pad.brake
+            )
+            if pad_active or kbm is None:
+                return pad
+        if kbm is not None:
+            return kbm
+        return self._idle_sample()
 
     def _engine_loop(self) -> None:
         t0 = time.perf_counter()
@@ -205,6 +318,13 @@ class LabSupervisor:
                 speed_uu=sample.speed_uu,
                 source_name=sample.source_name,
                 map_name=self.log_watcher.map_name,
+                throttle=sample.throttle,
+                boost=sample.boost,
+                brake=sample.brake,
+                jump=sample.jump,
+                dodge=sample.dodge,
+                airborne=sample.airborne,
+                integrate_speed=sample.speed_is_integrated,
             )
             tel_dict = tel.to_dict()
             self.logger.record(tel_dict)
@@ -215,7 +335,6 @@ class LabSupervisor:
             if remaining > 0.002:
                 time.sleep(remaining - 0.001)
             while time.perf_counter() < next_tick and not self._stop_event.is_set():
-                # Short spin for sub-millisecond dt pacing accuracy
                 pass
             if remaining < -period:
                 next_tick = time.perf_counter()
@@ -223,6 +342,8 @@ class LabSupervisor:
     def _watcher_loop(self) -> None:
         while not self._stop_event.is_set():
             self.log_watcher.poll()
+            self._sync_tainput_once()
+            self.replay_pipeline.scan_once()
             self._stop_event.wait(0.5)
 
     def request_stop(self) -> None:
@@ -233,10 +354,11 @@ class LabSupervisor:
         self._stop_event.clear()
         self._start_time_s = time.monotonic()
 
-        # Initial 4096-LUT build into exports/
+        # Initial passive TAInput.ini sync, Launch.log read, Replay scan & 4096-LUT/snippet export
+        self._sync_tainput_once()
         export_info = self.export_current_lut()
-        # Initial passive Launch.log read
         self.log_watcher.poll()
+        self.replay_pipeline.scan_once()
         self.bridge.publish(self._build_bridge_payload("START"), force=True)
 
         if self._enable_web:
@@ -245,10 +367,17 @@ class LabSupervisor:
                 apply_config=self.apply_config,
                 export_lut=self.export_current_lut,
                 set_engine_enabled=self.set_engine_enabled,
+                get_replays=self.replay_pipeline.status,
+                scan_replays=self.scan_replays_now,
                 host="127.0.0.1",
                 port=port,
             )
             self._web_url = self.web_scope.start()
+            if self._on_web_started is not None:
+                try:
+                    self._on_web_started(self._web_url)
+                except Exception:
+                    pass
             if self._open_browser:
                 try:
                     webbrowser.open(self._web_url)
@@ -306,11 +435,15 @@ class LabSupervisor:
                 "runtime_s": round(elapsed_total, 4),
                 "mode": self.mode,
                 "maneuver": self.simulator.preset,
+                "profile_name": self._profile_name,
                 "engine_enabled": self._engine_enabled,
                 "target_hz": self._target_hz,
                 "tau_ms": self.engine.tau_s * 1000.0,
                 "lut": self.engine.lut.metadata(),
                 "exports": export_info["files"],
+                "snippet_path": export_info["snippet_path"],
+                "tainput": self.tainput.status(),
+                "replays": self.replay_pipeline.status(),
                 "stats": self.engine.stats_snapshot(),
                 "log_watcher": self.log_watcher.status(),
                 "bridge": bridge_status,

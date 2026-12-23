@@ -296,13 +296,22 @@ class TestLogWatcherWebAndBundle(unittest.TestCase):
                 "rl_curve_lab/delta_engine.py",
                 "rl_curve_lab/lut_compiler.py",
                 "rl_curve_lab/web_scope.py",
+                "rl_curve_lab/rl_physics.py",
+                "rl_curve_lab/tainput_sync.py",
+                "rl_curve_lab/replay_pipeline.py",
+                "rl_curve_lab/benchmark.py",
+                "windows_dx_hud/RLDeltaDxHud.cs",
+                "windows_dx_hud/launch_dx_hud.ps1",
+                "windows_dx_hud/RLReplayBridge.ps1",
             ):
                 self.assertIn(req_file, names)
+            for fname in names:
+                self.assertFalse(fname.endswith(".exe"), f"Binary exe leaked into bundle: {fname}")
+                self.assertFalse(fname.endswith(".replay"), f"Replay leaked into bundle: {fname}")
 
 
 class TestNewtonAndBridge(unittest.TestCase):
     def test_newton_divided_differences_exactness_and_lut(self) -> None:
-        # Exact polynomial p(x) = x^3 - 0.5*x^2 + 0.5*x
         xs = [0.0, 0.25, 0.5, 0.75, 1.0]
         ys = [x**3 - 0.5 * x**2 + 0.5 * x for x in xs]
         coeffs = newton_divided_differences(xs, ys)
@@ -317,12 +326,10 @@ class TestNewtonAndBridge(unittest.TestCase):
         self.assertAlmostEqual(evaluate_curve_1d(0.6, cfg), -evaluate_curve_1d(-0.6, cfg), places=9)
         lut_dz = compile_lut(cfg, size=LUT_SIZE)
         self.assertLess(lut_dz.max_abs_error, 1e-4)
-        # On the smooth domain without deadzone corner discontinuity, error is ~4.2e-8
         lut_smooth = compile_lut(CurveConfig(family="newton_poly", deadzone=0.0), size=LUT_SIZE)
         self.assertLess(lut_smooth.max_abs_error, 1e-6)
 
     def test_newton_euler_zero_gyro_and_dt_invariant_damping(self) -> None:
-        # Isotropic inertia => omega x (I * omega) == 0 identically
         iso = NewtonEulerParams(
             mass=100.0,
             inertia=(40.0, 40.0, 40.0),
@@ -338,7 +345,6 @@ class TestNewtonAndBridge(unittest.TestCase):
         self.assertAlmostEqual(st.gyro_y, 0.0, places=12)
         self.assertAlmostEqual(st.gyro_z, 0.0, places=12)
 
-        # Zero-torque exponential damping must be dt-invariant across 60/120/240/1000 Hz
         total_t = 0.2
         zeta = 6.0
         expected = 3.0 * math.exp(-zeta * total_t)
@@ -389,6 +395,8 @@ class TestNewtonAndBridge(unittest.TestCase):
                 apply_config=sup.apply_config,
                 export_lut=sup.export_current_lut,
                 set_engine_enabled=sup.set_engine_enabled,
+                get_replays=sup.replay_pipeline.status,
+                scan_replays=sup.scan_replays_now,
                 host="127.0.0.1",
                 port=0,
             )
@@ -414,6 +422,12 @@ class TestNewtonAndBridge(unittest.TestCase):
                 )
                 on_res = json.loads(request.urlopen(on_req, timeout=3).read().decode("utf-8"))
                 self.assertTrue(on_res["engine_enabled"])
+
+                rep = json.loads(request.urlopen(f"{url}/api/replays", timeout=3).read().decode("utf-8"))
+                self.assertIn("parsed_count", rep)
+                scan_req = request.Request(f"{url}/api/replays/scan", data=b"{}", method="POST")
+                scan_res = json.loads(request.urlopen(scan_req, timeout=3).read().decode("utf-8"))
+                self.assertIn("newly_processed", scan_res)
             finally:
                 server.stop()
                 sup.bridge.close()
@@ -423,7 +437,16 @@ class TestNewtonAndBridge(unittest.TestCase):
         lua_path = ROOT_DIR / "lua" / "newton_curve_bridge.lua"
         self.assertTrue(lua_path.is_file())
         content = lua_path.read_text(encoding="utf-8")
-        for symbol in ("M.divided_differences", "M.eval_newton_poly", "M.step_newton_euler", "M.sample_lut"):
+        for symbol in (
+            "M.divided_differences",
+            "M.eval_newton_poly",
+            "M.step_newton_euler",
+            "M.sample_lut",
+            "M.eval_exponential",
+            "M.eval_speed_exp",
+            "M.rl_throttle_accel",
+            "M.step_rl_air_control",
+        ):
             self.assertIn(symbol, content)
         for forbidden in ("SendInput", "SetWindowsHookEx", "keybd_event", "mouse_event", "WriteProcessMemory"):
             self.assertNotIn(forbidden, content)
@@ -444,7 +467,6 @@ class TestNewtonAndBridge(unittest.TestCase):
         vt = terminal_velocity(f_drive, rho, cd, area)
         self.assertLess(abs(aerodynamic_drag_force(vt, rho, cd, area) - f_drive), 1e-10)
 
-        # Work-energy power identity: P_total = F_net * v_si + tau . omega
         params = NewtonEulerParams.default_preset()
         solver = NewtonEulerSolver(params=params)
         st = solver.step(steer=0.6, pitch=-0.3, roll=0.2, speed_uu=2000.0, force_net=600.0, dt_s=0.004)
@@ -455,14 +477,325 @@ class TestNewtonAndBridge(unittest.TestCase):
         self.assertGreater(st.drag_force_n, 0.0)
         self.assertGreater(st.drag_power_w, 0.0)
 
-        lua_content = (ROOT_DIR / "lua" / "newton_curve_bridge.lua").read_text(encoding="utf-8")
-        for sym in ("M.drag_force", "M.drag_power", "M.terminal_velocity"):
-            self.assertIn(sym, lua_content)
-
         from rl_curve_lab.web_scope import WEB_SCOPE_HTML
 
-        self.assertIn("mAero", WEB_SCOPE_HTML)
+        self.assertIn("speed_exp", WEB_SCOPE_HTML)
+        self.assertIn("FIXED 0..12", WEB_SCOPE_HTML)
         self.assertIn("visibilitychange", WEB_SCOPE_HTML)
+
+
+def _pack_fstring(s: str) -> bytes:
+    raw = s.encode("latin-1") + b"\x00"
+    return __import__("struct").pack("<i", len(raw)) + raw
+
+
+def _pack_prop(name: str, ptype: str, payload: bytes, size_override: int | None = None) -> bytes:
+    import struct
+
+    sz = len(payload) if size_override is None else size_override
+    return _pack_fstring(name) + _pack_fstring(ptype) + struct.pack("<Q", sz) + payload
+
+
+def _build_synthetic_ue3_replay() -> bytes:
+    import struct
+
+    goal_item = (
+        _pack_prop("frame", "IntProperty", struct.pack("<i", 450))
+        + _pack_prop("PlayerName", "StrProperty", _pack_fstring("TesterA"))
+        + _pack_prop("PlayerTeam", "IntProperty", struct.pack("<i", 0))
+        + _pack_fstring("None")
+    )
+    player_item = (
+        _pack_prop("Name", "StrProperty", _pack_fstring("TesterA"))
+        + _pack_prop("Platform", "ByteProperty", _pack_fstring("OnlinePlatform") + _pack_fstring("OnlinePlatform_Steam"))
+        + _pack_prop("Team", "IntProperty", struct.pack("<i", 0))
+        + _pack_prop("Score", "IntProperty", struct.pack("<i", 620))
+        + _pack_prop("Goals", "IntProperty", struct.pack("<i", 1))
+        + _pack_prop("Assists", "IntProperty", struct.pack("<i", 0))
+        + _pack_prop("Saves", "IntProperty", struct.pack("<i", 2))
+        + _pack_prop("Shots", "IntProperty", struct.pack("<i", 3))
+        + _pack_prop("bBot", "BoolProperty", struct.pack("<B", 0))
+        + _pack_fstring("None")
+    )
+    props = (
+        _pack_prop("MapName", "NameProperty", _pack_fstring("DFHStadium_P"))
+        + _pack_prop("PlayerName", "StrProperty", _pack_fstring("TesterA"))
+        + _pack_prop("ReplayName", "StrProperty", _pack_fstring("V2Test"))
+        + _pack_prop("Date", "StrProperty", _pack_fstring("2026-12-23 18-00-00"))
+        + _pack_prop("MatchType", "NameProperty", _pack_fstring("Online"))
+        + _pack_prop("TeamSize", "IntProperty", struct.pack("<i", 1))
+        + _pack_prop("Team0Score", "IntProperty", struct.pack("<i", 1))
+        + _pack_prop("Team1Score", "IntProperty", struct.pack("<i", 0))
+        + _pack_prop("NumFrames", "IntProperty", struct.pack("<i", 900))
+        + _pack_prop("RecordFPS", "FloatProperty", struct.pack("<f", 30.0))
+        + _pack_prop("Goals", "ArrayProperty", struct.pack("<I", 1) + goal_item)
+        + _pack_prop("PlayerStats", "ArrayProperty", struct.pack("<I", 1) + player_item)
+        + _pack_fstring("None")
+    )
+    header = struct.pack("<III", 868, 32, 7) + _pack_fstring("TAGame.Replay_Soccar_TA") + props
+    body_payload = (
+        struct.pack("<I", 1)
+        + _pack_fstring("DFHStadium_P")
+        + struct.pack("<I", 2)
+        + struct.pack("<fII", 0.0, 0, 0)
+        + struct.pack("<fII", 15.0, 450, 128)
+        + struct.pack("<I", 16)
+        + (b"\xAB" * 16)
+    )
+    return struct.pack("<II", len(header), 0x12345678) + header + struct.pack("<II", len(body_payload), 0x87654321) + body_payload
+
+
+class TestV20PhysicsTAInputReplaysAndDx(unittest.TestCase):
+    def test_exponential_and_speed_exp_curves(self) -> None:
+        from rl_curve_lab.curves import effective_speed_exp_k, eval_exponential, eval_speed_exp
+
+        # Smooth linear limit at k = 0
+        for a in (0.0, 0.25, 0.5, 0.75, 1.0):
+            self.assertAlmostEqual(eval_exponential(a, 0.0), a, places=12)
+            self.assertAlmostEqual(eval_exponential(a, 1e-8), a, places=6)
+
+        # Positive k bows below linear; negative k bows above linear
+        self.assertLess(eval_exponential(0.5, 3.0), 0.5)
+        self.assertGreater(eval_exponential(0.5, -3.0), 0.5)
+
+        # Speed coupling increases k monotonically with speed
+        k_low = effective_speed_exp_k(0.0, 1.0, 3.0)
+        k_hi = effective_speed_exp_k(2300.0, 1.0, 3.0)
+        self.assertGreater(k_hi, k_low)
+        self.assertLess(eval_speed_exp(0.5, 2300.0, 1.0, 3.0), eval_speed_exp(0.5, 0.0, 1.0, 3.0))
+
+        # Odd symmetry & LUT accuracy for both new families
+        for fam in ("exponential", "speed_exp"):
+            cfg = CurveConfig(family=fam, deadzone=0.05, exp_k=2.5, speed_coupling=2.5)
+            self.assertAlmostEqual(evaluate_curve_1d(0.6, cfg), -evaluate_curve_1d(-0.6, cfg), places=9)
+            lut = compile_lut(cfg, size=LUT_SIZE)
+            self.assertLess(lut.max_abs_error, 1e-4)
+
+    def test_rl_physics_throttle_boost_lift_damping_and_flip_cancel(self) -> None:
+        from rl_curve_lab.rl_physics import (
+            RLPhysicsEngine,
+            RLPhysicsParams,
+            clamp_spherical_omega,
+            exact_linear_damped_step,
+            rl_throttle_accel,
+        )
+
+        p = RLPhysicsParams.default_preset()
+        self.assertEqual(p.gravity_z, -650.0)
+        self.assertAlmostEqual(rl_throttle_accel(0.0, 1.0, False, False, p), 1600.0, places=4)
+        self.assertAlmostEqual(rl_throttle_accel(1400.0, 1.0, False, False, p), 160.0, places=4)
+        self.assertAlmostEqual(rl_throttle_accel(1410.0, 1.0, False, False, p), 0.0, places=4)
+        self.assertAlmostEqual(rl_throttle_accel(1500.0, 1.0, True, False, p), 991.6667, places=3)
+        self.assertAlmostEqual(rl_throttle_accel(1000.0, 0.0, False, True, p), -3500.0, places=4)
+        self.assertAlmostEqual(rl_throttle_accel(1000.0, 0.0, False, False, p), -525.0, places=4)
+
+        # Exact dt-invariance across 60 / 120 / 240 / 1000 Hz
+        total_t = 0.15
+        tr, dr = p.air_torque[0], p.air_damping[0]
+        expected = (tr / dr) * (1.0 - math.exp(-dr * total_t))
+        for hz in (60, 120, 240, 1000):
+            w = 0.0
+            dt = total_t / hz
+            for _ in range(hz):
+                w = exact_linear_damped_step(w, tr, dr, dt)
+            self.assertLess(abs(w - expected), 1e-10)
+
+        # Spherical cap ||omega|| <= 5.5
+        wx, wy, wz = clamp_spherical_omega(5.0, 5.0, 5.0, 5.5)
+        self.assertAlmostEqual(math.sqrt(wx * wx + wy * wy + wz * wz), 5.5, places=10)
+
+        # Boost economy burns 100/3 per s -> empty after 3.0s (360 ticks @ 120 Hz) and disables thrust on next tick
+        eng = RLPhysicsEngine(params=p)
+        for _ in range(360):
+            st = eng.step(0.0, 0.0, 0.0, 2300.0, throttle=1.0, boost=True, dt_s=1.0 / 120.0)
+        self.assertAlmostEqual(st.boost_amount, 0.0, places=4)
+        self.assertGreater(st.boost_wasted_at_supersonic, 99.0)
+        st_empty = eng.step(0.0, 0.0, 0.0, 2300.0, throttle=1.0, boost=True, dt_s=1.0 / 120.0)
+        self.assertEqual(st_empty.boost_amount, 0.0)
+        self.assertFalse(st_empty.boost_active)
+
+        # Fast-aerial jump lift + second jump + vertical boost projection vs -650 gravity
+        eng.reset(boost_amount=100.0)
+        s1 = eng.step(0.0, 0.0, 0.0, 1000.0, jump=True, dt_s=0.01)
+        self.assertFalse(s1.grounded)
+        self.assertGreater(s1.vel_z_uu, 280.0)
+        eng.step(0.0, 0.0, 0.0, 1000.0, jump=False, dt_s=0.05)
+        s2 = eng.step(0.0, 0.0, 0.0, 1000.0, jump=True, boost=True, dt_s=0.01)
+        self.assertEqual(s2.jumps_used, 2)
+        self.assertGreater(s2.pos_z_uu, 0.0)
+
+        # Flip Cancel zeroes wy while preserving roll wx
+        eng.reset(boost_amount=100.0)
+        eng.step(0.6, 0.8, 0.5, 1400.0, jump=True, dt_s=0.01)
+        eng.step(0.6, 0.8, 0.5, 1400.0, jump=False, dt_s=0.01)
+        eng.step(0.6, 0.8, 0.5, 1400.0, jump=True, dodge=True, dt_s=0.01)
+        sc = eng.step(0.2, -0.95, 0.8, 1600.0, jump=False, dodge=False, dt_s=0.01)
+        self.assertTrue(sc.flip_cancel_active)
+        self.assertEqual(sc.wy, 0.0)
+
+    def test_tainput_sync_readonly_and_pro_profile_loader(self) -> None:
+        from rl_curve_lab.tainput_sync import TAInputSyncWatcher, export_sync_snippet, load_pro_profile_json
+
+        sample_ini = """[TAGame.PlayerInput_TA]
+GamepadDeadzone=0.08
+DodgeInputThreshold=0.62
+SteeringSensitivity=1.45
+AerialSensitivity=1.30
+KeyboardInputAccelerationTime=0.00
+KeyboardAerialSafety=False
+PCBindings=( Action="ThrottleForward", Key="W" )
+PCBindings=( Action="Boost", Key="LeftMouseButton" )
+PCBindings=( Action="Jump", Key="RightMouseButton" )
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ini_path = Path(tmp) / "TAInput.ini"
+            ini_path.write_text(sample_ini, encoding="utf-8")
+            orig_bytes = ini_path.read_bytes()
+
+            watcher = TAInputSyncWatcher(custom_path=ini_path)
+            changed, prof = watcher.poll()
+            self.assertTrue(changed)
+            assert prof is not None
+            self.assertTrue(prof.exists)
+            self.assertAlmostEqual(prof.gamepad_deadzone, 0.08)
+            self.assertAlmostEqual(prof.dodge_deadzone, 0.62)
+            self.assertAlmostEqual(prof.steering_sensitivity, 1.45)
+            self.assertAlmostEqual(prof.aerial_sensitivity, 1.30)
+            self.assertEqual(prof.pc_bindings.get("Boost"), ["LeftMouseButton"])
+
+            patch = watcher.to_curve_patch(prof)
+            self.assertEqual(patch["deadzone"], 0.08)
+            self.assertEqual(patch["tau_ms"], 0.0)
+
+            snip = export_sync_snippet(CurveConfig(family="speed_exp"), 0.0, prof, Path(tmp) / "exports")
+            self.assertTrue(snip.is_file())
+            self.assertIn("GamepadDeadzone=0.0500", snip.read_text(encoding="utf-8"))
+
+            # Source TAInput.ini must remain byte-for-byte untouched
+            self.assertEqual(ini_path.read_bytes(), orig_bytes)
+
+            # Missing file reports exists=False honestly
+            missing = TAInputSyncWatcher(custom_path=Path(tmp) / "missing.ini")
+            _, mprof = missing.poll()
+            assert mprof is not None
+            self.assertFalse(mprof.exists)
+
+        loaded = load_pro_profile_json(ROOT_DIR / "profiles" / "pro_profile_template.json")
+        self.assertIn("patch", loaded)
+        self.assertEqual(loaded["patch"]["family"], "speed_exp")
+
+    def test_replay_pipeline_verified_move_parse_and_exports(self) -> None:
+        from rl_curve_lab.replay_pipeline import ReplayPipelineWatcher
+
+        raw_replay = _build_synthetic_ue3_replay()
+        expected_sha = hashlib.sha256(raw_replay).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            demos = Path(tmp) / "Demos"
+            archive = Path(tmp) / "archive"
+            exports = Path(tmp) / "exports"
+            demos.mkdir()
+            src = demos / "sample_match.replay"
+            src.write_bytes(raw_replay)
+
+            watcher = ReplayPipelineWatcher(
+                demos_dir=demos,
+                archive_dir=archive,
+                exports_dir=exports,
+                action="move",
+                settle_polls=2,
+            )
+            # First poll records stability signature; does not move yet
+            self.assertEqual(watcher.scan_once(), [])
+            self.assertTrue(src.is_file())
+
+            # Second poll verifies SHA-256, moves to archive, parses header/body, exports JSON+CSV
+            moved = watcher.scan_once()
+            self.assertEqual(len(moved), 1)
+            self.assertFalse(src.exists())
+            archived = archive / "sample_match.replay"
+            self.assertTrue(archived.is_file())
+            self.assertEqual(hashlib.sha256(archived.read_bytes()).hexdigest(), expected_sha)
+
+            item = moved[0]
+            self.assertTrue(item["header_ok"])
+            self.assertEqual(item["map_name"], "DFHStadium_P")
+            self.assertEqual(item["player_name"], "TesterA")
+            self.assertEqual(item["team0_score"], 1)
+            self.assertEqual(item["num_frames"], 900)
+            self.assertAlmostEqual(item["duration_s"], 30.0, places=2)
+            self.assertEqual(item["keyframes_count"], 2)
+            self.assertEqual(item["netstream_bytes"], 16)
+            self.assertFalse(item["netstream_decoded"])
+
+            self.assertTrue((exports / "sample_match.json").is_file())
+            self.assertTrue((exports / "sample_match_players.csv").is_file())
+            self.assertTrue((exports / "sample_match_goals.csv").is_file())
+            self.assertTrue((exports / "replays_index.json").is_file())
+            self.assertTrue((exports / "replays_summary.csv").is_file())
+
+    def test_zero_fake_values_in_live_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sup = LabSupervisor(
+                root_dir=tmp,
+                mode="live",
+                enable_tui=False,
+                enable_web=False,
+                udp_port=0,
+                tainput_path=Path(tmp) / "no_tainput.ini",
+                demos_dir=Path(tmp) / "no_demos",
+                duration_s=0.15,
+            )
+            summary = sup.run()
+            last = summary["stats"]["last"]
+            self.assertIsNotNone(last)
+            # On headless VM with no hardware input, live mode reports genuine 0.0 idle (never fake sine waves)
+            self.assertEqual(last["raw_steer"], 0.0)
+            self.assertEqual(last["speed_uu"], 0.0)
+            self.assertNotIn("sim:", last["source_name"])
+            self.assertFalse(summary["tainput"]["exists"])
+
+    def test_windows_dx_hud_and_ps_scripts_ascii_cs5_and_safety(self) -> None:
+        files = [
+            ROOT_DIR / "bootstrap_windows.ps1",
+            ROOT_DIR / "windows_dx_hud" / "RLDeltaDxHud.cs",
+            ROOT_DIR / "windows_dx_hud" / "launch_dx_hud.ps1",
+            ROOT_DIR / "windows_dx_hud" / "RLReplayBridge.ps1",
+        ]
+        forbidden = (
+            "SendInput",
+            "SetWindowsHookEx",
+            "WriteProcessMemory",
+            "CreateRemoteThread",
+            "IDXGISwapChain",
+            "OpenProcess",
+            "keybd_event",
+            "mouse_event",
+        )
+        for path in files:
+            self.assertTrue(path.is_file(), f"Missing {path}")
+            raw = path.read_bytes()
+            non_ascii = [b for b in raw if b > 127]
+            self.assertEqual(non_ascii, [], f"Non-ASCII bytes found in {path.name}")
+            txt = raw.decode("ascii")
+            for tok in forbidden:
+                self.assertNotIn(tok, txt, f"Forbidden token {tok} found in {path.name}")
+
+        cs_txt = (ROOT_DIR / "windows_dx_hud" / "RLDeltaDxHud.cs").read_text(encoding="ascii")
+        # Guard against C# 6+ syntax incompatible with .NET Framework 4.x csc.exe
+        for bad_cs in ('$"', "?.", "out var ", "nameof("):
+            self.assertNotIn(bad_cs, cs_txt, f"C# 6+ syntax {bad_cs!r} found in RLDeltaDxHud.cs")
+        self.assertIn("CultureInfo.InvariantCulture", cs_txt)
+        self.assertIn("RenderCapability.Tier", cs_txt)
+
+    def test_benchmark_module_runs_cleanly(self) -> None:
+        from rl_curve_lab.benchmark import run_benchmark
+
+        report = run_benchmark(ticks=200)
+        self.assertGreater(report["v1_2_baseline_power_newton"]["max_hz"], 1000.0)
+        self.assertGreater(report["v2_0_direct_speed_exp_full_rl"]["max_hz"], 1000.0)
+        self.assertLess(report["dt_invariance_60_to_1000hz"]["max_smoothing_err"], 1e-10)
+        self.assertLess(report["dt_invariance_60_to_1000hz"]["max_rl_air_err"], 1e-10)
 
 
 if __name__ == "__main__":

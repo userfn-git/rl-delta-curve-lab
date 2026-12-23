@@ -154,4 +154,99 @@ function M.sample_lut(lut, x)
     return v0 + frac * (v1 - v0)
 end
 
+-- Normalized exponential response curve: (exp(k*a) - 1) / (exp(k) - 1) with smooth k -> 0 limit
+function M.eval_exponential(a, k)
+    local ac = clamp(a, 0.0, 1.0)
+    if ac <= 0.0 then return 0.0 end
+    if ac >= 1.0 then return 1.0 end
+    local kf = clamp(k, -8.0, 8.0)
+    if math.abs(kf) < 1e-6 then
+        return clamp(ac * (1.0 + 0.5 * kf * (ac - 1.0)), 0.0, 1.0)
+    end
+    return clamp((math.exp(kf * ac) - 1.0) / (math.exp(kf) - 1.0), 0.0, 1.0)
+end
+
+-- Speed-coupled dynamic exponential curve f(a, v)
+function M.eval_speed_exp(a, speed_uu, k_base, k_speed, max_speed_uu)
+    local vmax = (max_speed_uu and max_speed_uu > 0.0) and max_speed_uu or 2300.0
+    local ratio = clamp(speed_uu / vmax, 0.0, 1.0)
+    local k_eff = clamp(k_base + k_speed * ratio, -8.0, 8.0)
+    return M.eval_exponential(a, k_eff)
+end
+
+-- Canonical Rocket League piecewise ground throttle/boost/brake/coast acceleration (uu/s^2)
+function M.rl_throttle_accel(speed_uu, throttle, boost, brake, params)
+    local max_s = params.max_speed_uu or 2300.0
+    local top_s = params.throttle_top_speed_uu or 1410.0
+    local knee_s = params.throttle_knee_speed_uu or 1400.0
+    local a0 = params.throttle_accel_0 or 1600.0
+    local ak = params.throttle_accel_knee or 160.0
+    local b_accel = params.boost_accel or 991.6667
+    local brk = params.brake_decel or 3500.0
+    local cst = params.coast_decel or 525.0
+
+    local av = math.abs(speed_uu)
+    local thr = clamp(throttle or 0.0, -1.0, 1.0)
+    local sign_v = (speed_uu > 1e-6) and 1.0 or ((speed_uu < -1e-6) and -1.0 or 0.0)
+    local accel = 0.0
+    if brake or (thr ~= 0.0 and sign_v ~= 0.0 and (thr * sign_v < 0.0)) then
+        accel = (sign_v ~= 0.0) and (-brk * sign_v) or (thr * a0)
+    elseif math.abs(thr) < 1e-6 and not boost then
+        accel = -cst * sign_v
+    else
+        local drive_dir = (boost and math.abs(thr) < 1e-6) and 1.0 or ((thr >= 0.0) and 1.0 or -1.0)
+        local mag = boost and 1.0 or math.abs(thr)
+        local curve_a = 0.0
+        if av <= knee_s then
+            local t = (knee_s > 0.0) and (av / knee_s) or 0.0
+            curve_a = a0 + t * (ak - a0)
+        elseif av < top_s then
+            local t = (av - knee_s) / (top_s - knee_s)
+            curve_a = ak * (1.0 - t)
+        end
+        accel = drive_dir * mag * curve_a
+    end
+    if boost and speed_uu < max_s then
+        accel = accel + b_accel
+    end
+    return accel
+end
+
+local function exact_linear_damped_step(w0, drive_a, damp, dt)
+    if dt <= 0.0 then return w0 end
+    if damp <= 1e-12 then return w0 + drive_a * dt end
+    local decay = math.exp(-damp * dt)
+    return w0 * decay + (drive_a / damp) * (1.0 - decay)
+end
+
+-- Exact dt-invariant RL air control step with asymmetric (1 - |u|) Pitch/Yaw damping & spherical 5.5 cap
+function M.step_rl_air_control(state, input, params, dt)
+    local tr = params.air_torque[1]
+    local tp = params.air_torque[2]
+    local ty = params.air_torque[3]
+    local dr = params.air_damping[1]
+    local dp = params.air_damping[2]
+    local dy = params.air_damping[3]
+    local lim = params.max_omega or 5.5
+
+    local u_roll = clamp(input.roll or 0.0, -1.0, 1.0)
+    local u_pitch = clamp(input.pitch or 0.0, -1.0, 1.0)
+    local u_steer = clamp(input.steer or 0.0, -1.0, 1.0)
+
+    local eff_dp = dp * (1.0 - math.min(1.0, math.abs(u_pitch)))
+    local eff_dy = dy * (1.0 - math.min(1.0, math.abs(u_steer)))
+
+    local wx = exact_linear_damped_step(state.wx or 0.0, tr * u_roll, dr, dt)
+    local wy = exact_linear_damped_step(state.wy or 0.0, tp * u_pitch, eff_dp, dt)
+    local wz = exact_linear_damped_step(state.wz or 0.0, ty * u_steer, eff_dy, dt)
+
+    local norm = math.sqrt(wx * wx + wy * wy + wz * wz)
+    if norm > lim and norm > 0.0 then
+        local s = lim / norm
+        wx, wy, wz = wx * s, wy * s, wz * s
+        norm = lim
+    end
+    return { wx = wx, wy = wy, wz = wz, omega_norm = norm }
+end
+
 return M

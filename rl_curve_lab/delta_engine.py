@@ -12,6 +12,7 @@ from .curves import (
     CurveConfig,
     apply_deadzone_2d,
     clamp,
+    effective_speed_exp_k,
     evaluate_curve_1d,
     evaluate_stick_2d,
     speedflip_cone_status,
@@ -22,6 +23,7 @@ from .curves import (
 )
 from .lut_compiler import CompiledLUT, compile_lut, sample_lut
 from .newton_euler import NewtonEulerParams, NewtonEulerSolver
+from .rl_physics import RLPhysicsEngine, RLPhysicsParams
 
 
 @dataclass
@@ -69,6 +71,21 @@ class TickTelemetry:
     drag_power_w: float = 0.0
     linear_power_w: float = 0.0
     rotational_power_w: float = 0.0
+    effective_exp_k: float = 0.0
+    rl_throttle_accel: float = 0.0
+    rl_boost_amount: float = 100.0
+    rl_boost_active: bool = False
+    rl_boost_wasted: float = 0.0
+    rl_air_wx: float = 0.0
+    rl_air_wy: float = 0.0
+    rl_air_wz: float = 0.0
+    rl_omega_norm: float = 0.0
+    rl_pitch_angle_deg: float = 0.0
+    rl_pos_z: float = 0.0
+    rl_vel_z: float = 0.0
+    rl_grounded: bool = True
+    rl_dodge_active: bool = False
+    rl_flip_cancel: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -84,6 +101,7 @@ class DeltaCurveEngine:
         use_lut: bool = False,
         history_len: int = 256,
         newton_params: NewtonEulerParams | None = None,
+        rl_params: RLPhysicsParams | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._config = config if config is not None else CurveConfig()
@@ -91,6 +109,7 @@ class DeltaCurveEngine:
         self._use_lut = bool(use_lut)
         self._lut: CompiledLUT = compile_lut(self._config)
         self._newton = NewtonEulerSolver(params=newton_params)
+        self._rl_physics = RLPhysicsEngine(params=rl_params)
 
         self._tick_index = 0
         self._prev_ns: int | None = None
@@ -130,7 +149,7 @@ class DeltaCurveEngine:
             return self._use_lut
 
     def reset_state(self) -> None:
-        """Reset kinematic state, derivatives, pose, and rolling dt window."""
+        """Reset kinematic state, derivatives, pose, boost economy, and rolling dt window."""
         with self._lock:
             self._tick_index = 0
             self._prev_ns = None
@@ -147,6 +166,11 @@ class DeltaCurveEngine:
             self._cone_hit_count = 0
             self._last_telemetry = None
             self._newton.reset()
+            self._rl_physics.reset()
+
+    def refill_boost(self, amount: float | None = None) -> None:
+        with self._lock:
+            self._rl_physics.refill_boost(amount)
 
     def update_config(self, updates: dict) -> CompiledLUT:
         """Thread-safely update CurveConfig / tau_s / use_lut and hot-recompile the 4096-LUT."""
@@ -168,18 +192,22 @@ class DeltaCurveEngine:
                 self._lut = compile_lut(self._config)
             return self._lut
 
-    def sample_curve_points(self, count: int = 81) -> list[tuple[float, float]]:
-        """Sample (x, f(x)) pairs across [-1.0, +1.0] for TUI/Web plots."""
+    def sample_curve_points(self, count: int = 81, speed_uu: float | None = None) -> list[tuple[float, float]]:
+        """Sample (x, f(x, v)) pairs across [-1.0, +1.0] for HUD/Web/TUI plots."""
         n = max(5, int(count))
         with self._lock:
             cfg = self._config
             lut_vals = self._lut.values
             use_lut = self._use_lut
+        use_dynamic_speed = cfg.family == "speed_exp" and speed_uu is not None
         denom = float(n - 1)
         pts: list[tuple[float, float]] = []
         for i in range(n):
             x = -1.0 + (2.0 * i) / denom
-            y = sample_lut(lut_vals, x) if use_lut else evaluate_curve_1d(x, cfg)
+            if use_lut and not use_dynamic_speed:
+                y = sample_lut(lut_vals, x)
+            else:
+                y = evaluate_curve_1d(x, cfg, speed_uu=speed_uu)
             pts.append((round(x, 5), round(y, 6)))
         return pts
 
@@ -199,8 +227,15 @@ class DeltaCurveEngine:
         dt_override_s: float | None = None,
         source_name: str = "sim",
         map_name: str = "Training",
+        throttle: float = 1.0,
+        boost: bool = False,
+        brake: bool = False,
+        jump: bool = False,
+        dodge: bool = False,
+        airborne: bool = False,
+        integrate_speed: bool = False,
     ) -> TickTelemetry:
-        """Advance the kinematic curve engine by one delta-time tick."""
+        """Advance the kinematic curve & canonical RL physics engine by one delta-time tick."""
         now_ns = time.perf_counter_ns()
         with self._lock:
             if dt_override_s is not None:
@@ -212,23 +247,22 @@ class DeltaCurveEngine:
             self._prev_ns = now_ns
 
             cfg = self._config
-            if self._use_lut:
-                # Apply configured 2D deadzone shape, then map normalized values through LUT
-                # Wait: LUT already encodes cfg.deadzone, so for cross shape we can look up directly;
-                # for circle shape we use radial deadzone with a zero-deadzone mapping fallback.
+            # Use previous real integrated speed for dynamic speed_exp curve lookup when integrating
+            v_eval = self._rl_physics.state.speed_uu if integrate_speed else clamp(float(speed_uu), 0.0, 2300.0)
+
+            if self._use_lut and cfg.family != "speed_exp":
                 if cfg.deadzone_shape == "circle":
                     dx, dy = apply_deadzone_2d(raw_steer, raw_pitch, cfg.deadzone, "circle")
-                    c_steer, c_pitch = evaluate_stick_2d(dx, dy, cfg.with_updates({"deadzone": 0.0}))
+                    c_steer, c_pitch = evaluate_stick_2d(dx, dy, cfg.with_updates({"deadzone": 0.0}), speed_uu=v_eval)
                 else:
                     c_steer = sample_lut(self._lut.values, raw_steer)
                     c_pitch = sample_lut(self._lut.values, raw_pitch)
                 c_roll = sample_lut(self._lut.values, raw_roll)
             else:
-                c_steer, c_pitch = evaluate_stick_2d(raw_steer, raw_pitch, cfg)
-                c_roll = evaluate_curve_1d(raw_roll, cfg)
+                c_steer, c_pitch = evaluate_stick_2d(raw_steer, raw_pitch, cfg, speed_uu=v_eval)
+                c_roll = evaluate_curve_1d(raw_roll, cfg, speed_uu=v_eval)
 
             # Exact dt-invariant exponential smoothing filter:
-            # y_k = y_{k-1} + (1 - exp(-dt / tau)) * (x_k - y_{k-1})
             if self._tau_s <= 0.0:
                 alpha = 1.0
             else:
@@ -242,8 +276,24 @@ class DeltaCurveEngine:
             d_pitch_dt = (s_pitch - self._prev_pitch) / dt_s
             d2_steer_dt2 = (d_steer_dt - self._prev_d_steer_dt) / dt_s
 
+            # Advance canonical RL physics (boost economy, fast-aerial Z lift, air torque/damping, dodge/flip-cancel)
+            rl_st = self._rl_physics.step(
+                steer=s_steer,
+                pitch=s_pitch,
+                roll=s_roll,
+                speed_uu=v_eval,
+                throttle=throttle,
+                boost=boost,
+                brake=brake,
+                jump=jump,
+                dodge=dodge,
+                airborne=airborne,
+                dt_s=dt_s,
+                integrate_speed=integrate_speed,
+            )
+            v = clamp(rl_st.speed_uu, 0.0, 2300.0)
+
             # Rocket League planar kinematics with RK2 midpoint integration
-            v = clamp(float(speed_uu), 0.0, 2300.0)
             kappa = steering_curvature(v)
             radius = turning_radius_uu(v)
             yaw_rate = v * kappa * s_steer
@@ -271,6 +321,12 @@ class DeltaCurveEngine:
                 force_net=force_net,
                 dt_s=dt_s,
             )
+
+            eff_k = 0.0
+            if cfg.family == "exponential":
+                eff_k = cfg.exp_k
+            elif cfg.family == "speed_exp":
+                eff_k = effective_speed_exp_k(v, cfg.exp_k, cfg.speed_coupling)
 
             self._prev_steer = s_steer
             self._prev_pitch = s_pitch
@@ -326,6 +382,21 @@ class DeltaCurveEngine:
                 drag_power_w=ne.drag_power_w,
                 linear_power_w=ne.linear_power_w,
                 rotational_power_w=ne.rotational_power_w,
+                effective_exp_k=eff_k,
+                rl_throttle_accel=rl_st.throttle_accel,
+                rl_boost_amount=rl_st.boost_amount,
+                rl_boost_active=rl_st.boost_active,
+                rl_boost_wasted=rl_st.boost_wasted_at_supersonic,
+                rl_air_wx=rl_st.wx,
+                rl_air_wy=rl_st.wy,
+                rl_air_wz=rl_st.wz,
+                rl_omega_norm=rl_st.omega_norm,
+                rl_pitch_angle_deg=math.degrees(rl_st.pitch_angle_rad),
+                rl_pos_z=rl_st.pos_z_uu,
+                rl_vel_z=rl_st.vel_z_uu,
+                rl_grounded=rl_st.grounded,
+                rl_dodge_active=rl_st.dodge_active,
+                rl_flip_cancel=rl_st.flip_cancel_active,
             )
             self._last_telemetry = tel
             return tel

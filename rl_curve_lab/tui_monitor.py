@@ -81,6 +81,8 @@ def render_dashboard_frame(state: dict, curve_points: list[tuple[float, float]])
     last = stats.get("last") or {}
     lut = state.get("lut", {})
     log_status = state.get("log_watcher", {})
+    ta_status = state.get("tainput", {})
+    rep_status = state.get("replays", {})
     web_url = state.get("web_url") or "disabled"
 
     raw_s = float(last.get("raw_steer", 0.0))
@@ -100,10 +102,15 @@ def render_dashboard_frame(state: dict, curve_points: list[tuple[float, float]])
     speed = float(last.get("speed_uu", 0.0))
     sup_pct = float(last.get("supersonic_ratio", 0.0)) * 100.0
     bleed = bool(last.get("friction_bleed", False))
-    radius = float(last.get("turn_radius_uu", 0.0))
-    leak = float(last.get("torque_leakage_pct", 0.0))
     angle = float(last.get("speedflip_angle_deg", 0.0))
     in_cone = bool(last.get("speedflip_in_cone", False))
+    eff_k = float(last.get("effective_exp_k", 0.0))
+    boost_amt = float(last.get("rl_boost_amount", 100.0))
+    boost_wasted = float(last.get("rl_boost_wasted", 0.0))
+    omega_norm = float(last.get("rl_omega_norm", 0.0))
+    pos_z = float(last.get("rl_pos_z", 0.0))
+    flip_cancel = bool(last.get("rl_flip_cancel", False))
+    dodge_active = bool(last.get("rl_dodge_active", False))
 
     plot_lines = _ascii_curve_plot(curve_points, op_x=raw_s, op_y=sm_s, width=21, height=9)
     right_lines = [
@@ -118,27 +125,30 @@ def render_dashboard_frame(state: dict, curve_points: list[tuple[float, float]])
         f"d2(steer)/dt2: {d2:+8.1f} 1/s2",
     ]
 
-    mode_str = f"{state.get('mode', 'auto')} ({last.get('source_name', 'init')})"
+    mode_str = f"{state.get('mode', 'live')} ({last.get('source_name', 'init')})"
     map_str = f"{log_status.get('map_name', 'Unknown')} [{log_status.get('match_state', 'WAITING')}]"
+    ta_txt = "\x1b[32mSYNCED\x1b[0m" if ta_status.get("exists") else "\x1b[33mWAIT\x1b[0m"
+    rep_txt = f"mv={rep_status.get('moved_count', 0)}/ok={rep_status.get('parsed_count', 0)}"
     bleed_txt = "\x1b[31mBLEED\x1b[0m" if bleed else "\x1b[32mCLEAN\x1b[0m"
     cone_txt = "\x1b[32mIN CONE\x1b[0m" if in_cone else "OUTSIDE"
+    air_tag = "FLIP-CANCEL" if flip_cancel else ("DODGE" if dodge_active else f"Z={pos_z:.0f}")
 
     lines = [
         "\x1b[2J\x1b[H"
-        "\x1b[1;36m=== RL Delta-Curve Lab (Passive / Zero-Admin) ===\x1b[0m",
-        f"Mode: {mode_str}  |  Map: {map_str}",
-        f"Hz: {eff_hz:6.1f}/{target_hz}  |  Curve: {cfg.get('family', 'power')} (exp={cfg.get('exponent', 1.35):.2f}, dz={cfg.get('deadzone', 0.05):.2f}, tau={state.get('tau_ms', 12.0):.1f}ms)",
-        f"Web Scope: {web_url}  |  LUT SHA-256: {lut.get('checksum_short', 'n/a')} (err={lut.get('max_abs_error', 0.0):.2e})",
-        "-" * 64,
-        "  Response Curve f(x) (@=op)      Axes & Delta-Time Derivatives",
+        "\x1b[1;36m=== RL Delta-Curve Lab v2.0.0 (Passive / Zero-Admin) ===\x1b[0m",
+        f"Mode: {mode_str}  |  Map: {map_str}  |  TAInput: {ta_txt}  |  Replays: {rep_txt}",
+        f"Hz: {eff_hz:6.1f}/{target_hz}  |  Curve: {cfg.get('family', 'speed_exp')} (k_eff={eff_k:.2f}, dz={cfg.get('deadzone', 0.05):.2f}, tau={state.get('tau_ms', 0.0):.1f}ms)",
+        f"Control: {web_url}  |  LUT SHA-256: {lut.get('checksum_short', 'n/a')} (err={lut.get('max_abs_error', 0.0):.2e})",
+        "-" * 72,
+        "  Response Curve f(x,v) (@=op)    Axes & Delta-Time Derivatives",
     ]
     for i in range(len(plot_lines)):
         lines.append(f"  {plot_lines[i]}     {right_lines[i]}")
     lines.extend(
         [
-            "-" * 64,
-            f"Speed: {speed:6.1f} uu/s | Supersonic: {sup_pct:5.1f}% | Friction: {bleed_txt}",
-            f"Turn Radius R(v): {radius:6.1f} uu | Torque Leakage: {leak:5.1f}%",
+            "-" * 72,
+            f"Speed: {speed:6.1f} uu/s | Supersonic: {sup_pct:5.1f}% | Friction: {bleed_txt} | Boost: {boost_amt:5.1f}% (w={boost_wasted:.1f})",
+            f"RL Air ||omega||: {omega_norm:4.2f}/5.50 rad/s | State: {air_tag} | g=-650 uu/s2",
             f"Speedflip (30-42 deg): {angle:5.1f} deg [{cone_txt}] | PitchRaw: {raw_p:+.3f}",
             "Press Ctrl+C to flush logs & exit cleanly.",
         ]

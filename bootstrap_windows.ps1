@@ -1,18 +1,28 @@
-# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab (Windows 10/11)
-# Passive read-only telemetry, curves, 4096-LUT, and dt monitor. Requires NO Administrator rights.
+# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab v2.0.0 (Windows 10/11)
+# DirectX GPU HUD, exponential/RL physics, read-only TAInput.ini sync, auto replay mover/JSON/CSV.
 # Pure 7-bit ASCII for maximum Windows PowerShell 5.1 compatibility on any locale.
 
 [CmdletBinding()]
 param(
-    [ValidateSet("auto", "sim", "xinput")]
-    [string]$Mode = "auto",
+    [ValidateSet("live", "auto", "xinput", "kbm", "sim")]
+    [string]$Mode = "live",
     [ValidateSet("speedflip", "supersonic_drift", "micro_dribble", "half_flip", "full_sweep")]
     [string]$Maneuver = "speedflip",
-    [ValidateSet("power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly")]
-    [string]$Curve = "power",
+    [ValidateSet("power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly", "exponential", "speed_exp")]
+    [string]$Curve = "speed_exp",
+    [double]$ExpK = 2.5,
+    [double]$SpeedCoupling = 2.5,
     [int]$Hz = 240,
-    [double]$TauMs = 12.0,
+    [double]$TauMs = 0.0,
     [int]$Port = 8765,
+    [ValidateSet("dx", "web", "both", "none")]
+    [string]$Ui = "dx",
+    [ValidateSet("move", "copy", "off")]
+    [string]$ReplayAction = "move",
+    [string]$TAInputPath = "",
+    [string]$ProfileJson = "",
+    [string]$DemosDir = "",
+    [switch]$HudOverlay,
     [switch]$NoWeb,
     [switch]$NoTui,
     [switch]$SkipTests,
@@ -23,7 +33,7 @@ $ErrorActionPreference = "Continue"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $ProjectRoot
 
-Write-Host "=== RL Delta-Curve Lab - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
+Write-Host "=== RL Delta-Curve Lab v2.0.0 - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
 Write-Host "Project Root: $ProjectRoot" -ForegroundColor DarkGray
 
 # 1. Locate Python 3.10+ without requiring Administrator rights
@@ -56,11 +66,10 @@ if (-not $PythonCmd) {
 }
 
 # 2. Create isolated virtual environment (.venv) inside the project folder
-# Uses --without-pip first (fast, stdlib-only, immune to ensurepip/AV failures in PS 5.1).
 $VenvDir = Join-Path $ProjectRoot ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $VenvPy)) {
-    Write-Host "[1/3] Creating isolated virtual environment (.venv)..." -ForegroundColor Green
+    Write-Host "[1/4] Creating isolated virtual environment (.venv)..." -ForegroundColor Green
     & $PythonCmd @PythonArgs -m venv --without-pip $VenvDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VenvPy)) {
         Write-Host "      Retrying standard venv creation..." -ForegroundColor Yellow
@@ -71,7 +80,7 @@ if (-not (Test-Path -LiteralPath $VenvPy)) {
         exit 1
     }
 } else {
-    Write-Host "[1/3] Reusing existing isolated .venv." -ForegroundColor Green
+    Write-Host "[1/4] Reusing existing isolated .venv." -ForegroundColor Green
 }
 
 $PrefixCheck = (& $VenvPy -c "import sys; print(sys.prefix)" | Out-String).Trim()
@@ -79,7 +88,7 @@ Write-Host "      Isolated sys.prefix: $PrefixCheck" -ForegroundColor DarkGray
 
 # 3. Quick unit-test self-check inside .venv (stderr-safe in Windows PowerShell 5.1)
 if (-not $SkipTests) {
-    Write-Host "[2/3] Running isolated unit-test verification..." -ForegroundColor Green
+    Write-Host "[2/4] Running isolated unit-test verification..." -ForegroundColor Green
     & $VenvPy -m unittest discover -s tests -q
     $testExit = $LASTEXITCODE
     if ($testExit -ne 0) {
@@ -87,28 +96,56 @@ if (-not $SkipTests) {
         exit $testExit
     }
 } else {
-    Write-Host "[2/3] Skipping unit tests (-SkipTests)." -ForegroundColor Yellow
+    Write-Host "[2/4] Skipping unit tests (-SkipTests)." -ForegroundColor Yellow
 }
 
-# 4. Launch Environment + Delta Curve Script + TUI Monitor + Local Web Scope
+# 4. Pre-compile native DirectX GPU HUD (falls back cleanly to Web only if csc.exe missing)
+$EffectiveUi = $Ui
+if ($NoWeb -and $EffectiveUi -eq "web") {
+    $EffectiveUi = "none"
+}
+if ($EffectiveUi -eq "dx" -or $EffectiveUi -eq "both") {
+    $DxScript = Join-Path $ProjectRoot "windows_dx_hud\launch_dx_hud.ps1"
+    if (Test-Path -LiteralPath $DxScript) {
+        Write-Host "[3/4] Compiling/verifying native DirectX GPU HUD..." -ForegroundColor Green
+        & $DxScript -CompileOnly
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[WARN] DirectX HUD build unavailable; falling back to local Web Scope." -ForegroundColor Yellow
+            $EffectiveUi = "web"
+            $OpenBrowser = $true
+        }
+    } else {
+        $EffectiveUi = "web"
+        $OpenBrowser = $true
+    }
+} else {
+    Write-Host "[3/4] DirectX HUD step skipped (-Ui $EffectiveUi)." -ForegroundColor DarkGray
+}
+
+# 5. Launch Environment + RL Physics + TAInput Sync + Replay Pipeline + UI
 $LaunchArgs = @(
     "launch_rl_delta_lab.py",
     "--mode", $Mode,
     "--maneuver", $Maneuver,
     "--curve", $Curve,
+    "--exp-k", "$ExpK",
+    "--speed-coupling", "$SpeedCoupling",
     "--hz", "$Hz",
     "--tau-ms", "$TauMs",
-    "--port", "$Port"
+    "--port", "$Port",
+    "--ui", $EffectiveUi,
+    "--replay-action", $ReplayAction
 )
-if ($NoWeb) { $LaunchArgs += "--no-web" }
+if ($TAInputPath) { $LaunchArgs += @("--tainput-path", $TAInputPath) }
+if ($ProfileJson) { $LaunchArgs += @("--profile-json", $ProfileJson) }
+if ($DemosDir) { $LaunchArgs += @("--demos-dir", $DemosDir) }
+if ($HudOverlay) { $LaunchArgs += "--hud-overlay" }
+if ($NoWeb -and $EffectiveUi -eq "none") { $LaunchArgs += "--no-web" }
 if ($NoTui) { $LaunchArgs += "--no-tui" }
-if ($OpenBrowser -and -not $NoWeb) { $LaunchArgs += "--open-browser" }
+if ($OpenBrowser -and ($EffectiveUi -eq "web" -or $EffectiveUi -eq "both")) { $LaunchArgs += "--open-browser" }
 
-Write-Host "[3/3] Starting RL Delta-Curve Lab..." -ForegroundColor Green
-if (-not $NoWeb) {
-    Write-Host "      Local Web Scope URL: http://127.0.0.1:$Port" -ForegroundColor Cyan
-}
-Write-Host "      (100% passive read-only: NO SendInput, NO memory access, NO Admin required)" -ForegroundColor DarkGray
+Write-Host "[4/4] Starting RL Delta-Curve Lab v2.0.0 (UI=$EffectiveUi, Mode=$Mode, Curve=$Curve, Replays=$ReplayAction)..." -ForegroundColor Green
+Write-Host "      Control plane: http://127.0.0.1:$Port (out-of-process, ZERO DLL injection, ZERO Admin)" -ForegroundColor DarkGray
 
 & $VenvPy @LaunchArgs
 exit $LASTEXITCODE

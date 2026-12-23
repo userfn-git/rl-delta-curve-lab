@@ -6,7 +6,15 @@ from dataclasses import asdict, dataclass
 import math
 from typing import Literal, Sequence
 
-CurveFamily = Literal["power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly"]
+CurveFamily = Literal[
+    "power",
+    "s_curve",
+    "dual_zone",
+    "cubic_bezier",
+    "newton_poly",
+    "exponential",
+    "speed_exp",
+]
 DeadzoneShape = Literal["cross", "circle"]
 
 VALID_CURVE_FAMILIES: tuple[str, ...] = (
@@ -15,6 +23,8 @@ VALID_CURVE_FAMILIES: tuple[str, ...] = (
     "dual_zone",
     "cubic_bezier",
     "newton_poly",
+    "exponential",
+    "speed_exp",
 )
 VALID_DEADZONE_SHAPES: tuple[str, ...] = ("cross", "circle")
 
@@ -61,6 +71,9 @@ class CurveConfig:
         (0.75, 0.66),
         (1.0, 1.0),
     )
+    exp_k: float = 2.5
+    speed_coupling: float = 2.5
+    reference_speed_uu: float = 1410.0
     sensitivity: float = 1.0
 
     def __post_init__(self) -> None:
@@ -91,6 +104,9 @@ class CurveConfig:
             if knots[i][0] <= knots[i - 1][0]:
                 raise ValueError("newton_knots x coordinates must be strictly increasing")
         self.newton_knots = knots
+        self.exp_k = clamp(float(self.exp_k), -8.0, 8.0)
+        self.speed_coupling = clamp(float(self.speed_coupling), -6.0, 6.0)
+        self.reference_speed_uu = clamp(float(self.reference_speed_uu), 0.0, 2300.0)
         self.sensitivity = clamp(float(self.sensitivity), 0.1, 10.0)
 
     def to_dict(self) -> dict:
@@ -142,6 +158,42 @@ def apply_deadzone_2d(
         factor = scaled / mag
         return (clamp(xc * factor, -1.0, 1.0), clamp(yc * factor, -1.0, 1.0))
     return (apply_deadzone_1d(xc, d), apply_deadzone_1d(yc, d))
+
+
+def eval_exponential(a: float, k: float) -> float:
+    """Normalized exponential response curve (exp(k*a) - 1) / (exp(k) - 1) with smooth k -> 0 limit."""
+    ac = clamp(float(a), 0.0, 1.0)
+    if ac <= 0.0:
+        return 0.0
+    if ac >= 1.0:
+        return 1.0
+    kf = clamp(float(k), -8.0, 8.0)
+    if abs(kf) < 1e-6:
+        return clamp(ac * (1.0 + 0.5 * kf * (ac - 1.0)), 0.0, 1.0)
+    return clamp(math.expm1(kf * ac) / math.expm1(kf), 0.0, 1.0)
+
+
+def effective_speed_exp_k(
+    speed_uu: float,
+    k_base: float,
+    k_speed: float,
+    max_speed_uu: float = 2300.0,
+) -> float:
+    """Compute effective exponential curvature k_eff(v) = clamp(k_base + k_speed * (v / v_max), -8, 8)."""
+    vmax = float(max_speed_uu) if float(max_speed_uu) > 0.0 else 2300.0
+    ratio = clamp(float(speed_uu) / vmax, 0.0, 1.0)
+    return clamp(float(k_base) + float(k_speed) * ratio, -8.0, 8.0)
+
+
+def eval_speed_exp(
+    a: float,
+    speed_uu: float,
+    k_base: float,
+    k_speed: float,
+    max_speed_uu: float = 2300.0,
+) -> float:
+    """Evaluate speed-coupled dynamic exponential response curve f(a, v)."""
+    return eval_exponential(a, effective_speed_exp_k(speed_uu, k_base, k_speed, max_speed_uu))
 
 
 def _cubic_bezier_1d(t: float, p1: float, p2: float) -> float:
@@ -210,7 +262,7 @@ def eval_newton_polynomial(
     return acc
 
 
-def _eval_normalized_magnitude(a: float, cfg: CurveConfig) -> float:
+def _eval_normalized_magnitude(a: float, cfg: CurveConfig, speed_uu: float | None = None) -> float:
     """Map normalized magnitude a in [0, 1] through the configured curve family."""
     ac = clamp(a, 0.0, 1.0)
     if ac <= 0.0:
@@ -240,31 +292,51 @@ def _eval_normalized_magnitude(a: float, cfg: CurveConfig) -> float:
         coeffs = newton_divided_differences(xs, ys)
         return clamp(eval_newton_polynomial(ac, xs, coeffs), 0.0, 1.0)
 
+    if cfg.family == "exponential":
+        return eval_exponential(ac, cfg.exp_k)
+
+    if cfg.family == "speed_exp":
+        v = cfg.reference_speed_uu if speed_uu is None else float(speed_uu)
+        return eval_speed_exp(ac, v, cfg.exp_k, cfg.speed_coupling)
+
     # cubic_bezier
     return eval_bezier_y_for_x(ac, cfg.bezier_p1, cfg.bezier_p2)
 
 
-def evaluate_curve_1d(raw_x: float, cfg: CurveConfig) -> float:
+def evaluate_curve_1d(raw_x: float, cfg: CurveConfig, speed_uu: float | None = None) -> float:
     """Evaluate deadzone + odd-symmetric curve + sensitivity + [-1, 1] clamp."""
     dz = apply_deadzone_1d(raw_x, cfg.deadzone)
     if dz == 0.0:
         return 0.0
-    mag = _eval_normalized_magnitude(abs(dz), cfg)
+    mag = _eval_normalized_magnitude(abs(dz), cfg, speed_uu=speed_uu)
     return clamp(math.copysign(mag * cfg.sensitivity, dz), -1.0, 1.0)
 
 
-def evaluate_stick_2d(raw_x: float, raw_y: float, cfg: CurveConfig) -> tuple[float, float]:
+def evaluate_stick_2d(
+    raw_x: float,
+    raw_y: float,
+    cfg: CurveConfig,
+    speed_uu: float | None = None,
+) -> tuple[float, float]:
     """Evaluate 2D deadzone and per-axis odd-symmetric curve preserving symmetry."""
     dx, dy = apply_deadzone_2d(raw_x, raw_y, cfg.deadzone, cfg.deadzone_shape)
     cx = (
         0.0
         if dx == 0.0
-        else clamp(math.copysign(_eval_normalized_magnitude(abs(dx), cfg) * cfg.sensitivity, dx), -1.0, 1.0)
+        else clamp(
+            math.copysign(_eval_normalized_magnitude(abs(dx), cfg, speed_uu=speed_uu) * cfg.sensitivity, dx),
+            -1.0,
+            1.0,
+        )
     )
     cy = (
         0.0
         if dy == 0.0
-        else clamp(math.copysign(_eval_normalized_magnitude(abs(dy), cfg) * cfg.sensitivity, dy), -1.0, 1.0)
+        else clamp(
+            math.copysign(_eval_normalized_magnitude(abs(dy), cfg, speed_uu=speed_uu) * cfg.sensitivity, dy),
+            -1.0,
+            1.0,
+        )
     )
     return (cx, cy)
 

@@ -1,13 +1,17 @@
-"""Rocket League Response-Curve & Delta-Time (dt) Lab (passive, zero-Admin)."""
+"""Rocket League Response-Curve, RL Physics, TAInput.ini Sync & Replay Lab (v2.0.0, passive, zero-Admin)."""
 
 from .curves import (
     RL_CURVATURE_KNOTS,
+    VALID_CURVE_FAMILIES,
     CurveConfig,
     apply_deadzone_1d,
     apply_deadzone_2d,
     clamp,
+    effective_speed_exp_k,
     eval_bezier_y_for_x,
+    eval_exponential,
     eval_newton_polynomial,
+    eval_speed_exp,
     evaluate_curve_1d,
     evaluate_stick_2d,
     newton_divided_differences,
@@ -26,31 +30,63 @@ from .newton_euler import (
     aerodynamic_drag_power,
     terminal_velocity,
 )
+from .replay_pipeline import ReplayPipelineWatcher, parse_replay_bytes, parse_replay_file
+from .rl_physics import (
+    RLPhysicsEngine,
+    RLPhysicsParams,
+    RLPhysicsState,
+    clamp_spherical_omega,
+    exact_linear_damped_step,
+    rl_throttle_accel,
+)
+from .tainput_sync import (
+    TAInputProfile,
+    TAInputSyncWatcher,
+    load_pro_profile_json,
+    parse_tainput_text,
+)
 from .telemetry_bridge import TelemetryBridge
 
-__version__ = "1.2.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "LUT_SIZE",
     "RL_CURVATURE_KNOTS",
+    "VALID_CURVE_FAMILIES",
     "CompiledLUT",
     "CurveConfig",
     "NewtonEulerParams",
     "NewtonEulerSolver",
     "NewtonEulerState",
+    "RLPhysicsEngine",
+    "RLPhysicsParams",
+    "RLPhysicsState",
+    "ReplayPipelineWatcher",
+    "TAInputProfile",
+    "TAInputSyncWatcher",
     "TelemetryBridge",
     "aerodynamic_drag_force",
     "aerodynamic_drag_power",
     "apply_deadzone_1d",
     "apply_deadzone_2d",
     "clamp",
+    "clamp_spherical_omega",
     "compile_lut",
+    "effective_speed_exp_k",
     "eval_bezier_y_for_x",
+    "eval_exponential",
     "eval_newton_polynomial",
+    "eval_speed_exp",
     "evaluate_curve_1d",
     "evaluate_stick_2d",
+    "exact_linear_damped_step",
     "export_lut_bundle",
+    "load_pro_profile_json",
     "newton_divided_differences",
+    "parse_replay_bytes",
+    "parse_replay_file",
+    "parse_tainput_text",
+    "rl_throttle_accel",
     "sample_lut",
     "speedflip_cone_status",
     "steering_curvature",
