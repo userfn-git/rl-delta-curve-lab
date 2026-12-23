@@ -149,7 +149,9 @@ class LabSupervisor:
             mode = self.mode
             web_url = self._web_url
             engine_enabled = self._engine_enabled
+        from . import __version__
         return {
+            "version": __version__,
             "mode": mode,
             "maneuver": maneuver,
             "engine_enabled": engine_enabled,

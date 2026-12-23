@@ -41,7 +41,7 @@ WEB_SCOPE_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <h1>RL Delta-Curve Lab — Local Live Scope</h1>
+  <h1>RL Delta-Curve Lab v1.2.0 — Local Live Scope</h1>
   <div class="sub">Passive read-only localhost telemetry • SSE stream • 4096-LUT hot recompile</div>
   <div class="row">
     <label>Curve

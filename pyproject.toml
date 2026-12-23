@@ -1,6 +1,6 @@
 [project]
 name = "rl-delta-curve-lab"
-version = "1.0.0"
+version = "1.2.0"
 description = "Isolated, zero-Admin Rocket League response-curve, 4096-LUT, and delta-time (dt) kinematic lab with passive read-only XInput and Launch.log monitoring."
 readme = "README.md"
 requires-python = ">=3.10"

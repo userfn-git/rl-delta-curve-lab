@@ -2,6 +2,7 @@
 
 > **Isolated, zero-Admin, 100% passive Rocket League response-curve, 4096-LUT, and delta-time (`dt`) kinematic lab with live ANSI TUI and localhost Web Scope monitoring.**
 
+![Version: v1.2.0](https://img.shields.io/badge/Version-v1.2.0-8b5cf6)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Dependencies: stdlib only](https://img.shields.io/badge/Dependencies-stdlib%20only-22c55e)
 ![Windows: Zero-Admin](https://img.shields.io/badge/Windows-Zero--Admin-0078D6?logo=windows&logoColor=white)
@@ -127,9 +128,11 @@ Measured directly inside the isolated `.venv` using Python 3.12:
 
 | Verification Check | Result |
 |--------------------|--------|
-| Unit & integration test suite (`tests/test_delta_lab.py`) | **10 / 10 PASS** (`OK`) |
+| Unit & integration test suite (`tests/test_delta_lab.py`) | **16 / 16 PASS** (`OK`) |
 | `dt`-invariance across `60 / 120 / 240 / 1000 Hz` ($T = 0.10\text{ s}, \tau = 0.02\text{ s}$) | Spread **`< 1e-10`** |
 | 4096-LUT midpoint error (`power`, $p = 1.35$, $d = 0.05$) | **`3.128e-06`** |
+| 4096-LUT midpoint error (`newton_poly`, $d = 0.00$ / $d = 0.05$) | **`4.21e-08`** / **`1.41e-05`** |
+| Newtonian drag ($F \propto v^2$), drag power ($P \propto v^3$), $v_t$ & work-energy identity | Error **`< 1e-10`** |
 | Live 240 Hz headless smoke run (`1.5283 s`, `362` ticks) | **`240.0 Hz`** effective rate |
 | Measured step timing (`dt_avg_ms` / `dt_p99_ms`) | **`4.1667 ms`** / **`4.294 ms`** |
 | Measured loop jitter ($\sigma_{\Delta t}$) | **`34.46 µs`** |
