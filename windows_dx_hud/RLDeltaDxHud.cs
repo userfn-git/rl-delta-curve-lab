@@ -1,5 +1,5 @@
-// RL Delta-Curve Lab v2.1.0 - Native Windows DirectX GPU UI & Transparent HUD Overlay
-// Out-of-process WPF Direct3D hardware rendering (ZERO DLL injection, ZERO game hooks, ZERO Admin).
+// RL Delta-Curve Lab v2.2.0 - Native Windows DirectX GPU Motorsport Telemetry Cockpit
+// Frameless glass WPF Direct3D hardware rendering (ZERO DLL injection, ZERO game hooks, ZERO Admin).
 // Strictly C# 5.0 and pure 7-bit ASCII for zero-download .NET Framework 4.x csc.exe compilation.
 
 using System;
@@ -14,6 +14,7 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -37,6 +38,10 @@ namespace RLDeltaDxHud
         private readonly JavaScriptSerializer _json;
         private readonly List<double> _dtHist;
         private readonly List<double> _d1Hist;
+        private readonly Dictionary<string, Border> _modePills;
+        private readonly Dictionary<string, Border> _curvePills;
+        private readonly Dictionary<string, Border> _simPills;
+
         private volatile bool _running;
         private Thread _sseThread;
         private bool _syncedOnce;
@@ -44,63 +49,96 @@ namespace RLDeltaDxHud
         private bool _engineOn;
         private bool _hudMode;
         private bool _clickThrough;
+        private bool _consoleVisible;
+        private bool _recording;
+        private int _lastDiagSeq;
         private long _lastRenderTicks;
+        private string _activeMode;
+        private string _activeFamily;
+        private string _activeManeuver;
+        private double _savedWidth;
+        private double _savedHeight;
 
-        private Brush _bgBrush;
-        private Brush _cardBrush;
+        private Brush _obsidianBrush;
+        private Brush _panelBrush;
+        private Brush _panelAltBrush;
+        private Brush _scopeBgBrush;
         private Brush _borderBrush;
+        private Brush _gridBrush;
         private Brush _fgBrush;
         private Brush _mutedBrush;
-        private Brush _accentBrush;
-        private Brush _goodBrush;
-        private Brush _warnBrush;
-        private Brush _badBrush;
+        private Brush _cyanBrush;
+        private Brush _cyanGlowBg;
+        private Brush _amberBrush;
+        private Brush _emeraldBrush;
+        private Brush _violetBrush;
+        private Brush _redBrush;
+        private Brush _pillBgBrush;
+        private Brush _pillActiveBg;
+        private FontFamily _monoFont;
+        private FontFamily _uiFont;
 
-        private Grid _rootGrid;
-        private Border _headerPanel;
-        private Border _controlsPanel;
-        private Border _statusBanner;
-        private Grid _canvasGrid;
-        private Border _hudStrip;
+        private Border _outerShell;
+        private Grid _mainLayout;
+        private Border _titleBar;
+        private Grid _bodyGrid;
+        private Border _compactStrip;
 
-        private TextBlock _titleText;
-        private TextBlock _dxTierText;
-        private TextBlock _statusPill;
-        private TextBlock _taInputText;
-        private TextBlock _replayText;
-        private TextBlock _hudStripText;
+        private Ellipse _liveDot;
+        private TextBlock _topKpiText;
+        private TextBlock _statusText;
+        private Border _consoleToggleBtn;
+        private TextBlock _consoleToggleText;
+        private Border _compactBtn;
+        private TextBlock _compactBtnText;
+        private Border _topmostBtn;
+        private TextBlock _topmostBtnText;
+        private Border _clickBtn;
+        private TextBlock _clickBtnText;
+        private Slider _opacitySlider;
 
-        private ComboBox _modeBox;
-        private ComboBox _curveBox;
-        private ComboBox _maneuverBox;
+        private Border _simGroup;
+        private TextBlock _formulaText;
         private Slider _dzSlider;
         private Slider _expSlider;
         private Slider _spdKSlider;
         private Slider _tauSlider;
         private TextBlock _dzVal;
+        private TextBlock _expLabel;
         private TextBlock _expVal;
+        private TextBlock _spdKLabel;
         private TextBlock _spdKVal;
         private TextBlock _tauVal;
-        private TextBlock _expLabel;
 
-        private Button _engineBtn;
-        private Button _exportBtn;
-        private Button _scanBtn;
-        private Button _refillBtn;
-        private Button _hudBtn;
-        private Button _topmostBtn;
-        private Button _clickThroughBtn;
-
-        private Canvas _curveCanvas;
-        private Canvas _polarCanvas;
-        private Canvas _dtCanvas;
-        private Canvas _physicsCanvas;
+        private Border _enginePill;
+        private TextBlock _enginePillText;
+        private Border _recTile;
+        private TextBlock _recTileText;
+        private TextBlock _taBadge;
+        private TextBlock _taDetail;
+        private TextBlock _repBadge;
+        private TextBlock _repDetail;
 
         private TextBlock _curveBadge;
-        private TextBlock _coneBadge;
-        private TextBlock _hzBadge;
-        private TextBlock _physBadge;
+        private TextBlock _gaugeBadge;
+        private TextBlock _scopeBadge;
+        private TextBlock _footStripText;
 
+        private Border _consoleCard;
+        private TextBlock _consoleBadge;
+        private ScrollViewer _consoleScroll;
+        private StackPanel _consoleLines;
+        private TextBox _consoleInput;
+
+        private Canvas _curveCanvas;
+        private Canvas _gaugeCanvas;
+        private Canvas _polarCanvas;
+        private Canvas _attitudeCanvas;
+        private Canvas _scopeCanvas;
+
+        private TextBlock _hudLineMain;
+        private TextBlock _hudStateBadge;
+        private Border _hudBoostFill;
         private Dictionary<string, object> _latestState;
 
         public HudWindow(string baseUrl, bool startHud)
@@ -111,34 +149,54 @@ namespace RLDeltaDxHud
             _json.MaxJsonLength = 4 * 1024 * 1024;
             _dtHist = new List<double>();
             _d1Hist = new List<double>();
+            _modePills = new Dictionary<string, Border>();
+            _curvePills = new Dictionary<string, Border>();
+            _simPills = new Dictionary<string, Border>();
             _engineOn = true;
             _hudMode = false;
             _clickThrough = false;
+            _consoleVisible = true;
+            _recording = false;
+            _lastDiagSeq = 0;
             _syncedOnce = false;
             _updatingUi = false;
             _lastRenderTicks = 0;
+            _activeMode = "live";
+            _activeFamily = "speed_exp";
+            _activeManeuver = "speedflip";
+            _savedWidth = 1240;
+            _savedHeight = 860;
 
-            _bgBrush = FrozenBrush(13, 17, 23, 255);
-            _cardBrush = FrozenBrush(22, 27, 34, 245);
-            _borderBrush = FrozenBrush(48, 54, 61, 255);
-            _fgBrush = FrozenBrush(230, 237, 243, 255);
-            _mutedBrush = FrozenBrush(139, 148, 158, 255);
-            _accentBrush = FrozenBrush(56, 189, 248, 255);
-            _goodBrush = FrozenBrush(34, 197, 94, 255);
-            _warnBrush = FrozenBrush(245, 158, 11, 255);
-            _badBrush = FrozenBrush(239, 68, 68, 255);
+            _obsidianBrush = FrozenBrush(7, 10, 16, 248);
+            _panelBrush = FrozenBrush(14, 20, 32, 242);
+            _panelAltBrush = FrozenBrush(17, 24, 39, 242);
+            _scopeBgBrush = FrozenBrush(8, 12, 20, 255);
+            _borderBrush = FrozenBrush(30, 41, 59, 255);
+            _gridBrush = FrozenBrush(24, 34, 52, 255);
+            _fgBrush = FrozenBrush(234, 242, 252, 255);
+            _mutedBrush = FrozenBrush(134, 150, 174, 255);
+            _cyanBrush = FrozenBrush(0, 229, 255, 255);
+            _cyanGlowBg = FrozenBrush(0, 229, 255, 28);
+            _amberBrush = FrozenBrush(255, 176, 32, 255);
+            _emeraldBrush = FrozenBrush(16, 185, 129, 255);
+            _violetBrush = FrozenBrush(168, 85, 247, 255);
+            _redBrush = FrozenBrush(239, 68, 68, 255);
+            _pillBgBrush = FrozenBrush(17, 24, 39, 255);
+            _pillActiveBg = FrozenBrush(8, 51, 68, 255);
+            _monoFont = new FontFamily("Consolas");
+            _uiFont = new FontFamily("Segoe UI");
 
-            Title = "RL Delta-Curve Lab v2.1.0 - DirectX GPU Scope";
-            Width = 1120;
-            Height = 760;
+            Title = "RL Delta-Curve Lab v2.2.0 - DirectX Telemetry Cockpit";
+            Width = 1240;
+            Height = 860;
             MinWidth = 760;
-            MinHeight = 520;
-            Background = _bgBrush;
+            MinHeight = 68;
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
+            Background = Brushes.Transparent;
             Foreground = _fgBrush;
-            AllowsTransparency = false;
-            WindowStyle = WindowStyle.SingleBorderWindow;
-            ResizeMode = ResizeMode.CanResize;
-            Topmost = false;
+            ResizeMode = ResizeMode.CanResizeWithGrip;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
             BuildUi();
 
@@ -146,7 +204,7 @@ namespace RLDeltaDxHud
             Closing += OnWindowClosing;
             SizeChanged += delegate(object s, SizeChangedEventArgs e)
             {
-                if (_latestState != null)
+                if (_latestState != null && !_hudMode)
                 {
                     RenderAll(_latestState);
                 }
@@ -162,287 +220,705 @@ namespace RLDeltaDxHud
 
         private void BuildUi()
         {
-            _rootGrid = new Grid();
-            _rootGrid.Margin = new Thickness(10);
-            _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            _rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Content = _rootGrid;
-
-            // Header bar
-            _headerPanel = new Border
+            _outerShell = new Border
             {
-                Background = _cardBrush,
+                Background = _obsidianBrush,
                 BorderBrush = _borderBrush,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 7, 10, 7),
-                Margin = new Thickness(0, 0, 0, 8)
+                BorderThickness = new Thickness(1.2),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(0),
+                ClipToBounds = true
             };
-            DockPanel headerDock = new DockPanel();
-            StackPanel leftHead = new StackPanel { Orientation = Orientation.Horizontal };
-            _titleText = new TextBlock
+            Content = _outerShell;
+
+            _mainLayout = new Grid();
+            _mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _mainLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _mainLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            _outerShell.Child = _mainLayout;
+
+            BuildTitleBar();
+            BuildCockpitBody();
+            BuildCompactStrip();
+        }
+
+        private void BuildTitleBar()
+        {
+            _titleBar = new Border
             {
-                Text = "RL Delta-Curve Lab v2.1.0",
-                FontSize = 16,
+                Background = FrozenBrush(10, 14, 23, 255),
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(0, 0, 0, 1),
+                Padding = new Thickness(12, 7, 10, 7)
+            };
+            _titleBar.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+            {
+                if (e.LeftButton == MouseButtonState.Pressed)
+                {
+                    try { DragMove(); } catch { }
+                }
+            };
+
+            DockPanel dock = new DockPanel();
+
+            // Right window actions + HUD controls
+            StackPanel right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(right, Dock.Right);
+
+            right.Children.Add(new TextBlock
+            {
+                Text = "OPACITY",
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                Foreground = _mutedBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0)
+            });
+            _opacitySlider = new Slider
+            {
+                Minimum = 0.35,
+                Maximum = 1.0,
+                SmallChange = 0.05,
+                Value = 0.97,
+                Width = 62,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            _opacitySlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
+            {
+                if (_outerShell != null) _outerShell.Opacity = _opacitySlider.Value;
+            };
+            right.Children.Add(_opacitySlider);
+
+            _consoleToggleBtn = MakePill("CONSOLE: ON", true, 84, delegate
+            {
+                _consoleVisible = !_consoleVisible;
+                if (_consoleCard != null) _consoleCard.Visibility = _consoleVisible ? Visibility.Visible : Visibility.Collapsed;
+                SetPillState(_consoleToggleBtn, _consoleToggleText, _consoleVisible, _consoleVisible ? "CONSOLE: ON" : "CONSOLE: OFF");
+            }, out _consoleToggleText);
+            _consoleToggleBtn.Margin = new Thickness(0, 0, 5, 0);
+            _compactBtn = MakePill("COMPACT HUD", false, 88, delegate { SetHudMode(!_hudMode); }, out _compactBtnText);
+            _compactBtn.Margin = new Thickness(0, 0, 5, 0);
+            _topmostBtn = MakePill("TOP: OFF", false, 68, delegate
+            {
+                Topmost = !Topmost;
+                SetPillState(_topmostBtn, _topmostBtnText, Topmost, Topmost ? "TOP: ON" : "TOP: OFF");
+            }, out _topmostBtnText);
+            _topmostBtn.Margin = new Thickness(0, 0, 5, 0);
+            _clickBtn = MakePill("CLICK: OFF", false, 78, OnToggleClickThrough, out _clickBtnText);
+            _clickBtn.Margin = new Thickness(0, 0, 10, 0);
+            right.Children.Add(_consoleToggleBtn);
+            right.Children.Add(_compactBtn);
+            right.Children.Add(_topmostBtn);
+            right.Children.Add(_clickBtn);
+
+            right.Children.Add(MakeWinBtn("_", _mutedBrush, delegate { WindowState = WindowState.Minimized; }));
+            right.Children.Add(MakeWinBtn("[]", _mutedBrush, delegate
+            {
+                if (_hudMode) return;
+                WindowState = (WindowState == WindowState.Maximized) ? WindowState.Normal : WindowState.Maximized;
+            }));
+            right.Children.Add(MakeWinBtn("X", _redBrush, delegate { Close(); }));
+            dock.Children.Add(right);
+
+            // Left title & DirectX tier pill
+            StackPanel left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _liveDot = new Ellipse { Width = 8, Height = 8, Fill = _amberBrush, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(_liveDot);
+            left.Children.Add(new TextBlock
+            {
+                Text = "RL DELTA LAB",
+                FontFamily = _uiFont,
+                FontSize = 13.5,
                 FontWeight = FontWeights.Bold,
                 Foreground = _fgBrush,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 10, 0)
-            };
-            int tier = RenderCapability.Tier >> 16;
-            _dxTierText = new TextBlock
+                Margin = new Thickness(0, 0, 6, 0)
+            });
+            left.Children.Add(new TextBlock
             {
-                Text = "DirectX GPU Tier " + tier.ToString(CultureInfo.InvariantCulture),
-                FontSize = 11,
-                Foreground = _accentBrush,
+                Text = "// v2.2.0",
+                FontFamily = _monoFont,
+                FontSize = 11.5,
+                Foreground = _cyanBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            });
+
+            int tier = RenderCapability.Tier >> 16;
+            Border tierBadge = new Border
+            {
+                Background = _cyanGlowBg,
+                BorderBrush = _cyanBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(0, 0, 10, 0),
+                Child = new TextBlock
+                {
+                    Text = "DIRECTX GPU TIER " + tier.ToString(CultureInfo.InvariantCulture),
+                    FontFamily = _monoFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = _cyanBrush
+                }
+            };
+            left.Children.Add(tierBadge);
+
+            _topKpiText = new TextBlock
+            {
+                Text = "0 Hz  |  dt -- ms  |  jit -- us",
+                FontFamily = _monoFont,
+                FontSize = 10.5,
+                Foreground = _mutedBrush,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 10, 0)
             };
-            _statusPill = new TextBlock
+            left.Children.Add(_topKpiText);
+
+            _statusText = new TextBlock
             {
-                Text = "connecting...",
-                FontSize = 11,
-                Foreground = _mutedBrush,
+                Text = "CONNECTING",
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                Foreground = _amberBrush,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            leftHead.Children.Add(_titleText);
-            leftHead.Children.Add(_dxTierText);
-            leftHead.Children.Add(_statusPill);
-            DockPanel.SetDock(leftHead, Dock.Left);
-            headerDock.Children.Add(leftHead);
+            left.Children.Add(_statusText);
 
-            StackPanel rightBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            _hudBtn = MakeButton("HUD Overlay", OnToggleHud);
-            _topmostBtn = MakeButton("Topmost: OFF", OnToggleTopmost);
-            _clickThroughBtn = MakeButton("Click-Through: OFF", OnToggleClickThrough);
-            rightBtns.Children.Add(_hudBtn);
-            rightBtns.Children.Add(_topmostBtn);
-            rightBtns.Children.Add(_clickThroughBtn);
-            headerDock.Children.Add(rightBtns);
-            _headerPanel.Child = headerDock;
-            Grid.SetRow(_headerPanel, 0);
-            _rootGrid.Children.Add(_headerPanel);
+            dock.Children.Add(left);
+            _titleBar.Child = dock;
+            Grid.SetRow(_titleBar, 0);
+            _mainLayout.Children.Add(_titleBar);
+        }
 
-            // Controls panel
-            _controlsPanel = new Border
+        private void BuildCockpitBody()
+        {
+            _bodyGrid = new Grid { Margin = new Thickness(10) };
+            _bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(268, GridUnitType.Pixel) });
+            _bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetRow(_bodyGrid, 1);
+            _mainLayout.Children.Add(_bodyGrid);
+
+            // LEFT TACTICAL SIDEBAR
+            Border sidebar = new Border
             {
-                Background = _cardBrush,
+                Background = _panelBrush,
                 BorderBrush = _borderBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 8, 10, 8),
-                Margin = new Thickness(0, 0, 0, 8)
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 10, 0)
             };
-            WrapPanel controls = new WrapPanel { Orientation = Orientation.Horizontal };
+            StackPanel side = new StackPanel();
+            sidebar.Child = side;
+            Grid.SetColumn(sidebar, 0);
+            _bodyGrid.Children.Add(sidebar);
 
-            controls.Children.Add(MakeLabel("Mode"));
-            _modeBox = MakeCombo(new string[] { "live", "auto", "xinput", "kbm", "sim" }, "live");
-            _modeBox.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
+            side.Children.Add(MakeSectionHeader("INPUT SOURCE"));
+            WrapPanel modeWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+            string[] modes = new string[] { "live", "xinput", "kbm", "sim" };
+            for (int i = 0; i < modes.Length; i++)
             {
-                if (_updatingUi) return;
-                string m = _modeBox.SelectedItem as string;
-                if (m != null)
+                string m = modes[i];
+                TextBlock lbl;
+                Border pill = MakePill(m.ToUpperInvariant(), m == _activeMode, 56, delegate
                 {
-                    _maneuverBox.IsEnabled = (m == "sim");
+                    if (_updatingUi) return;
+                    _activeMode = m;
+                    RefreshPillGroups();
                     PostJson("/api/config", "{\"mode\":\"" + m + "\"}");
-                }
-            };
-            controls.Children.Add(_modeBox);
+                }, out lbl);
+                pill.Margin = new Thickness(0, 0, 4, 4);
+                _modePills[m] = pill;
+                modeWrap.Children.Add(pill);
+            }
+            side.Children.Add(modeWrap);
 
-            controls.Children.Add(MakeLabel("Equation"));
-            _curveBox = MakeCombo(new string[] { "speed_exp", "exponential", "power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly" }, "speed_exp");
-            _curveBox.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
+            // Sim Scenarios (visible ONLY when mode == sim)
+            StackPanel simStack = new StackPanel();
+            simStack.Children.Add(MakeSectionHeader("SIM SCENARIO"));
+            WrapPanel simWrap = new WrapPanel();
+            string[] sims = new string[] { "speedflip", "supersonic_drift", "micro_dribble", "half_flip", "full_sweep" };
+            string[] simShort = new string[] { "SPEEDFLIP", "SUPERSONIC", "DRIBBLE", "HALF-FLIP", "SWEEP" };
+            for (int i = 0; i < sims.Length; i++)
             {
-                if (_updatingUi) return;
-                string f = _curveBox.SelectedItem as string;
-                if (f != null)
+                string mv = sims[i];
+                TextBlock lbl;
+                Border pill = MakePill(simShort[i], mv == _activeManeuver, 76, delegate
                 {
-                    UpdateExpSliderRange(f);
-                    PostJson("/api/config", "{\"family\":\"" + f + "\"}");
-                }
-            };
-            controls.Children.Add(_curveBox);
-
-            controls.Children.Add(MakeLabel("Sim Scenario"));
-            _maneuverBox = MakeCombo(new string[] { "speedflip", "supersonic_drift", "micro_dribble", "half_flip", "full_sweep" }, "speedflip");
-            _maneuverBox.IsEnabled = false;
-            _maneuverBox.SelectionChanged += delegate(object s, SelectionChangedEventArgs e)
-            {
-                if (_updatingUi) return;
-                string mv = _maneuverBox.SelectedItem as string;
-                if (mv != null)
-                {
+                    if (_updatingUi) return;
+                    _activeManeuver = mv;
+                    RefreshPillGroups();
                     PostJson("/api/config", "{\"maneuver\":\"" + mv + "\"}");
-                }
+                }, out lbl);
+                pill.Margin = new Thickness(0, 0, 4, 4);
+                _simPills[mv] = pill;
+                simWrap.Children.Add(pill);
+            }
+            simStack.Children.Add(simWrap);
+            _simGroup = new Border
+            {
+                Child = simStack,
+                Margin = new Thickness(0, 0, 0, 6),
+                Visibility = Visibility.Collapsed
             };
-            controls.Children.Add(_maneuverBox);
+            side.Children.Add(_simGroup);
 
-            _dzSlider = MakeSlider(0.0, 0.40, 0.01, 0.05, 80);
-            _dzVal = MakeValueText("0.05");
+            // Equation Pill Grid
+            side.Children.Add(MakeSectionHeader("RESPONSE EQUATION"));
+            WrapPanel eqWrap = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) };
+            string[] fams = new string[] { "speed_exp", "exponential", "power", "s_curve", "dual_zone", "cubic_bezier", "newton_poly" };
+            for (int i = 0; i < fams.Length; i++)
+            {
+                string f = fams[i];
+                TextBlock lbl;
+                Border pill = MakePill(f, f == _activeFamily, 118, delegate
+                {
+                    if (_updatingUi) return;
+                    _activeFamily = f;
+                    UpdateExpSliderRange(f);
+                    RefreshPillGroups();
+                    PostJson("/api/config", "{\"family\":\"" + f + "\"}");
+                }, out lbl);
+                pill.Margin = new Thickness(0, 0, 5, 4);
+                _curvePills[f] = pill;
+                eqWrap.Children.Add(pill);
+            }
+            side.Children.Add(eqWrap);
+
+            _formulaText = new TextBlock
+            {
+                Text = "f(a,v) = expm1(k_eff(v)*a) / expm1(k_eff(v))",
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                Foreground = _cyanBrush,
+                Margin = new Thickness(2, 0, 0, 10)
+            };
+            side.Children.Add(_formulaText);
+
+            // Sliders
+            side.Children.Add(MakeSectionHeader("TUNING PARAMETERS"));
+            _dzSlider = MakeSlider(0.0, 0.40, 0.01, 0.05);
+            _dzVal = MakeMonoVal("0.05");
             _dzSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _dzVal.Text = FormatDouble(_dzSlider.Value, "F2");
                 if (!_updatingUi) PostJson("/api/config", "{\"deadzone\":" + FormatDouble(_dzSlider.Value, "F3") + "}");
             };
-            controls.Children.Add(MakeLabel("DZ"));
-            controls.Children.Add(_dzSlider);
-            controls.Children.Add(_dzVal);
+            side.Children.Add(MakeSliderRow("DEADZONE", _dzSlider, _dzVal, _fgBrush));
 
-            _expLabel = MakeLabel("k / Exp");
-            _expSlider = MakeSlider(-6.0, 6.0, 0.1, 2.5, 90);
-            _expVal = MakeValueText("2.50");
+            _expSlider = MakeSlider(-6.0, 6.0, 0.1, 2.5);
+            _expVal = MakeMonoVal("2.50");
+            _expLabel = new TextBlock { Text = "k CURVATURE", FontFamily = _monoFont, FontSize = 9.5, Foreground = _mutedBrush };
             _expSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _expVal.Text = FormatDouble(_expSlider.Value, "F2");
                 if (_updatingUi) return;
-                string fam = _curveBox.SelectedItem as string;
-                string field = (fam == "power" || fam == "s_curve") ? "exponent" : "exp_k";
+                string field = (_activeFamily == "power" || _activeFamily == "s_curve") ? "exponent" : "exp_k";
                 PostJson("/api/config", "{\"" + field + "\":" + FormatDouble(_expSlider.Value, "F3") + "}");
             };
-            controls.Children.Add(_expLabel);
-            controls.Children.Add(_expSlider);
-            controls.Children.Add(_expVal);
+            side.Children.Add(MakeCustomSliderRow(_expLabel, _expSlider, _expVal));
 
-            _spdKSlider = MakeSlider(-4.0, 6.0, 0.1, 2.5, 80);
-            _spdKVal = MakeValueText("2.50");
+            _spdKSlider = MakeSlider(-4.0, 6.0, 0.1, 2.5);
+            _spdKVal = MakeMonoVal("2.50");
+            _spdKLabel = new TextBlock { Text = "SPEED k(v)", FontFamily = _monoFont, FontSize = 9.5, Foreground = _violetBrush };
             _spdKSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _spdKVal.Text = FormatDouble(_spdKSlider.Value, "F2");
                 if (!_updatingUi) PostJson("/api/config", "{\"speed_coupling\":" + FormatDouble(_spdKSlider.Value, "F3") + "}");
             };
-            controls.Children.Add(MakeLabel("k(v)"));
-            controls.Children.Add(_spdKSlider);
-            controls.Children.Add(_spdKVal);
+            side.Children.Add(MakeCustomSliderRow(_spdKLabel, _spdKSlider, _spdKVal));
 
-            _tauSlider = MakeSlider(0.0, 60.0, 1.0, 0.0, 80);
-            _tauVal = MakeValueText("0");
+            _tauSlider = MakeSlider(0.0, 60.0, 1.0, 0.0);
+            _tauVal = MakeMonoVal("0 ms");
             _tauSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
-                _tauVal.Text = FormatDouble(_tauSlider.Value, "F0");
+                _tauVal.Text = FormatDouble(_tauSlider.Value, "F0") + " ms";
                 if (!_updatingUi) PostJson("/api/config", "{\"tau_ms\":" + FormatDouble(_tauSlider.Value, "F1") + "}");
             };
-            controls.Children.Add(MakeLabel("Tau ms"));
-            controls.Children.Add(_tauSlider);
-            controls.Children.Add(_tauVal);
+            side.Children.Add(MakeSliderRow("SMOOTH TAU", _tauSlider, _tauVal, _fgBrush));
 
-            _engineBtn = MakeButton("Engine: ON", OnToggleEngine);
-            _engineBtn.BorderBrush = _goodBrush;
-            _exportBtn = MakeButton("Export LUT + INI", delegate(object s, RoutedEventArgs e) { PostJson("/api/export-lut", "{}"); });
-            _scanBtn = MakeButton("Scan Replays", delegate(object s, RoutedEventArgs e) { PostJson("/api/replays/scan", "{}"); });
-            _refillBtn = MakeButton("Refill Boost", delegate(object s, RoutedEventArgs e) { PostJson("/api/config", "{\"refill_boost\":true}"); });
-            controls.Children.Add(_engineBtn);
-            controls.Children.Add(_exportBtn);
-            controls.Children.Add(_scanBtn);
-            controls.Children.Add(_refillBtn);
-
-            _controlsPanel.Child = controls;
-            Grid.SetRow(_controlsPanel, 1);
-            _rootGrid.Children.Add(_controlsPanel);
-
-            // TAInput.ini & Replay Pipeline status banner
-            _statusBanner = new Border
+            // Action buttons
+            side.Children.Add(MakeSectionHeader("ENGINE & I/O"));
+            _enginePill = MakeActionTile("ENGINE: ACTIVE", _emeraldBrush, delegate
             {
-                Background = _cardBrush,
+                bool next = !_engineOn;
+                PostJson("/api/engine", "{\"enabled\":" + (next ? "true" : "false") + "}");
+            }, out _enginePillText);
+            _enginePill.Margin = new Thickness(0, 0, 0, 5);
+            side.Children.Add(_enginePill);
+
+            Grid ioGrid = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            ioGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ioGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ioGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ioGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ioGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            TextBlock t1, t2, t3, tLua;
+            Border bExp = MakeActionTile("EXPORT LUT+INI", _cyanBrush, delegate { PostJson("/api/export-lut", "{}"); }, out t1);
+            bExp.Margin = new Thickness(0, 0, 3, 4);
+            Grid.SetRow(bExp, 0); Grid.SetColumn(bExp, 0); ioGrid.Children.Add(bExp);
+
+            Border bScan = MakeActionTile("SCAN REPLAYS", _amberBrush, delegate { PostJson("/api/replays/scan", "{}"); }, out t2);
+            bScan.Margin = new Thickness(3, 0, 0, 4);
+            Grid.SetRow(bScan, 0); Grid.SetColumn(bScan, 1); ioGrid.Children.Add(bScan);
+
+            Border bRefill = MakeActionTile("REFILL BOOST TANK", _emeraldBrush, delegate { PostJson("/api/config", "{\"refill_boost\":true}"); }, out t3);
+            bRefill.Margin = new Thickness(0, 0, 0, 4);
+            Grid.SetRow(bRefill, 1); Grid.SetColumn(bRefill, 0);
+            bRefill.SetValue(Grid.ColumnSpanProperty, 2);
+            ioGrid.Children.Add(bRefill);
+
+            _recTile = MakeActionTile("REC ACTIONS", _redBrush, delegate
+            {
+                bool nextRec = !_recording;
+                PostJson("/api/record", "{\"recording\":" + (nextRec ? "true" : "false") + "}");
+                AppendConsoleLine("SYS", nextRec ? "Requested action session recording START" : "Requested action session recording STOP", _violetBrush);
+            }, out _recTileText);
+            _recTile.Margin = new Thickness(0, 0, 3, 0);
+            Grid.SetRow(_recTile, 2); Grid.SetColumn(_recTile, 0); ioGrid.Children.Add(_recTile);
+
+            Border bLuaJit = MakeActionTile("LUAJIT CONSOLE", _violetBrush, delegate
+            {
+                _consoleVisible = true;
+                if (_consoleCard != null) _consoleCard.Visibility = Visibility.Visible;
+                SetPillState(_consoleToggleBtn, _consoleToggleText, true, "CONSOLE: ON");
+                TriggerLuaJitConsole();
+            }, out tLua);
+            bLuaJit.Margin = new Thickness(3, 0, 0, 0);
+            Grid.SetRow(bLuaJit, 2); Grid.SetColumn(bLuaJit, 1); ioGrid.Children.Add(bLuaJit);
+            side.Children.Add(ioGrid);
+
+            // Status Cards: TAInput.ini & Replay Pipeline
+            side.Children.Add(MakeSectionHeader("LIVE SYNC STATUS"));
+            Border taCard = new Border
+            {
+                Background = _panelAltBrush,
                 BorderBrush = _borderBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6, 10, 6),
-                Margin = new Thickness(0, 0, 0, 8)
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(0, 0, 0, 5)
             };
-            StackPanel bannerStack = new StackPanel();
-            _taInputText = new TextBlock
+            StackPanel taStack = new StackPanel();
+            _taBadge = new TextBlock { Text = "TAInput.ini // WAIT", FontFamily = _monoFont, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = _amberBrush };
+            _taDetail = new TextBlock { Text = "Read-only watcher active", FontFamily = _monoFont, FontSize = 9.5, Foreground = _mutedBrush, Margin = new Thickness(0, 2, 0, 0) };
+            taStack.Children.Add(_taBadge);
+            taStack.Children.Add(_taDetail);
+            taCard.Child = taStack;
+            side.Children.Add(taCard);
+
+            Border repCard = new Border
             {
-                Text = "TAInput.ini: waiting for telemetry...",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11.5,
-                Foreground = _fgBrush
+                Background = _panelAltBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6)
             };
-            _replayText = new TextBlock
+            StackPanel repStack = new StackPanel();
+            _repBadge = new TextBlock { Text = "REPLAYS // move (0/0)", FontFamily = _monoFont, FontSize = 10, FontWeight = FontWeights.Bold, Foreground = _cyanBrush };
+            _repDetail = new TextBlock { Text = "No new .replay files moved", FontFamily = _monoFont, FontSize = 9.5, Foreground = _mutedBrush, Margin = new Thickness(0, 2, 0, 0) };
+            repStack.Children.Add(_repBadge);
+            repStack.Children.Add(_repDetail);
+            repCard.Child = repStack;
+            side.Children.Add(repCard);
+
+            // RIGHT MAIN TELEMETRY STAGE
+            Grid stage = new Grid();
+            stage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.25, GridUnitType.Star) });
+            stage.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0.75, GridUnitType.Star) });
+            stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetColumn(stage, 1);
+            _bodyGrid.Children.Add(stage);
+
+            // Top hero row (Curve + Instrument Cluster)
+            Grid hero = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+            hero.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.12, GridUnitType.Star) });
+            Grid.SetRow(hero, 0);
+            stage.Children.Add(hero);
+
+            _curveCanvas = new Canvas { Background = _scopeBgBrush, ClipToBounds = true };
+            _curveBadge = MakeBadge("k_eff=0.00 | v=0", _cyanBrush);
+            Border curveCard = MakeInstrumentCard("RESPONSE CURVE & SPEED ENVELOPE", _curveBadge, _curveCanvas);
+            curveCard.Margin = new Thickness(0, 0, 5, 0);
+            Grid.SetColumn(curveCard, 0);
+            hero.Children.Add(curveCard);
+
+            // Right Hero Instrument Cluster (Radial Gauge + Polar Cone + Air Attitude)
+            Grid clusterInner = new Grid();
+            clusterInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.15, GridUnitType.Star) });
+            clusterInner.RowDefinitions.Add(new RowDefinition { Height = new GridLength(0.85, GridUnitType.Star) });
+            clusterInner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.05, GridUnitType.Star) });
+            clusterInner.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.95, GridUnitType.Star) });
+
+            _gaugeCanvas = new Canvas { Background = _scopeBgBrush, ClipToBounds = true };
+            _polarCanvas = new Canvas { Background = _scopeBgBrush, ClipToBounds = true };
+            _attitudeCanvas = new Canvas { Background = _scopeBgBrush, ClipToBounds = true };
+
+            Border gWrap = WrapScope(_gaugeCanvas, new Thickness(0, 0, 4, 4));
+            Grid.SetRow(gWrap, 0); Grid.SetColumn(gWrap, 0); clusterInner.Children.Add(gWrap);
+            Border pWrap = WrapScope(_polarCanvas, new Thickness(4, 0, 0, 4));
+            Grid.SetRow(pWrap, 0); Grid.SetColumn(pWrap, 1); clusterInner.Children.Add(pWrap);
+            Border aWrap = WrapScope(_attitudeCanvas, new Thickness(0, 4, 0, 0));
+            Grid.SetRow(aWrap, 1); Grid.SetColumn(aWrap, 0);
+            aWrap.SetValue(Grid.ColumnSpanProperty, 2);
+            clusterInner.Children.Add(aWrap);
+
+            _gaugeBadge = MakeBadge("GROUND", _emeraldBrush);
+            Border clusterCard = MakeInstrumentCard("SPEED / BOOST TACHOMETER + RADAR + AIR OMEGA", _gaugeBadge, clusterInner);
+            clusterCard.Margin = new Thickness(5, 0, 0, 0);
+            Grid.SetColumn(clusterCard, 1);
+            hero.Children.Add(clusterCard);
+
+            // Bottom Fixed-Scale Oscilloscope
+            _scopeCanvas = new Canvas { Background = _scopeBgBrush, ClipToBounds = true };
+            _scopeBadge = MakeBadge("FIXED 0..12ms  |  -25..+25 1/s", _amberBrush);
+            Border scopeCard = MakeInstrumentCard("DUAL-CHANNEL DELTA-TIME OSCILLOSCOPE", _scopeBadge, _scopeCanvas);
+            Grid.SetRow(scopeCard, 1);
+            stage.Children.Add(scopeCard);
+
+            // Collapsible Telemetry & Mistake Diagnostic Console (safe localhost /api/* only)
+            _consoleCard = new Border
             {
-                Text = "Replay Pipeline: waiting for telemetry...",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11.5,
+                Background = _panelBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9, 7, 9, 7),
+                Margin = new Thickness(0, 8, 0, 0),
+                Visibility = Visibility.Visible
+            };
+            Grid cGrid = new Grid();
+            cGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            cGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            DockPanel cHead = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
+            StackPanel cRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(cRight, Dock.Right);
+            _consoleBadge = MakeBadge("MISTAKES 0 | CONE 0/0 | REC OFF", _emeraldBrush);
+            _consoleBadge.VerticalAlignment = VerticalAlignment.Center;
+            _consoleBadge.Margin = new Thickness(0, 0, 8, 0);
+            cRight.Children.Add(_consoleBadge);
+            TextBlock mkLbl, clrLbl;
+            Border mkBtn = MakePill("MISTAKES", false, 64, delegate { RunConsoleCommand("mistakes"); }, out mkLbl);
+            mkBtn.Margin = new Thickness(0, 0, 4, 0);
+            Border clrBtn = MakePill("CLEAR", false, 50, delegate { RunConsoleCommand("clear"); }, out clrLbl);
+            cRight.Children.Add(mkBtn);
+            cRight.Children.Add(clrBtn);
+            cHead.Children.Add(cRight);
+            cHead.Children.Add(new TextBlock
+            {
+                Text = "TELEMETRY & MISTAKE CONSOLE",
+                FontFamily = _monoFont,
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
                 Foreground = _mutedBrush,
-                Margin = new Thickness(0, 2, 0, 0)
-            };
-            bannerStack.Children.Add(_taInputText);
-            bannerStack.Children.Add(_replayText);
-            _statusBanner.Child = bannerStack;
-            Grid.SetRow(_statusBanner, 2);
-            _rootGrid.Children.Add(_statusBanner);
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            Grid.SetRow(cHead, 0);
+            cGrid.Children.Add(cHead);
 
-            // 2x2 DirectX vector scope grid
-            _canvasGrid = new Grid();
-            _canvasGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            _canvasGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            _canvasGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            _canvasGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            _curveCanvas = new Canvas { Background = FrozenBrush(11, 15, 20, 255), ClipToBounds = true };
-            _polarCanvas = new Canvas { Background = FrozenBrush(11, 15, 20, 255), ClipToBounds = true };
-            _dtCanvas = new Canvas { Background = FrozenBrush(11, 15, 20, 255), ClipToBounds = true };
-            _physicsCanvas = new Canvas { Background = FrozenBrush(11, 15, 20, 255), ClipToBounds = true };
-
-            _curveBadge = MakeBadge("k_eff 0.00");
-            _coneBadge = MakeBadge("OUT");
-            _hzBadge = MakeBadge("0 Hz");
-            _physBadge = MakeBadge("GROUND");
-
-            AddCard(_canvasGrid, 0, 0, "Response Curve f(x, v)", _curveBadge, _curveCanvas);
-            AddCard(_canvasGrid, 0, 1, "2D Polar Stick & 30-42 deg Cone", _coneBadge, _polarCanvas);
-            AddCard(_canvasGrid, 1, 0, "Fixed-Scale dt [0..12ms] & d/dt [-25..+25]", _hzBadge, _dtCanvas);
-            AddCard(_canvasGrid, 1, 1, "RL Physics: Air omega (5.5) / Boost / Lift", _physBadge, _physicsCanvas);
-
-            Grid.SetRow(_canvasGrid, 3);
-            _rootGrid.Children.Add(_canvasGrid);
-
-            // Compact translucent HUD strip (shown only in HUD Overlay mode)
-            _hudStrip = new Border
+            _consoleLines = new StackPanel();
+            _consoleScroll = new ScrollViewer
             {
-                Background = FrozenBrush(11, 15, 20, 195),
-                BorderBrush = _accentBrush,
+                Height = 92,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = _consoleLines
+            };
+            Border cLogWrap = new Border
+            {
+                Background = _scopeBgBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 4, 7, 4),
+                Child = _consoleScroll
+            };
+            Grid.SetRow(cLogWrap, 1);
+            cGrid.Children.Add(cLogWrap);
+
+            Border promptWrap = new Border
+            {
+                Background = _scopeBgBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 3, 7, 3),
+                Margin = new Thickness(0, 5, 0, 0)
+            };
+            DockPanel pDock = new DockPanel();
+            TextBlock pArrow = new TextBlock
+            {
+                Text = "> ",
+                FontFamily = _monoFont,
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Foreground = _cyanBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(pArrow, Dock.Left);
+            pDock.Children.Add(pArrow);
+            _consoleInput = new TextBox
+            {
+                Text = "",
+                FontFamily = _monoFont,
+                FontSize = 11,
+                Background = Brushes.Transparent,
+                Foreground = _fgBrush,
+                CaretBrush = _cyanBrush,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0)
+            };
+            _consoleInput.KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter || e.Key == Key.Return)
+                {
+                    e.Handled = true;
+                    string cmd = _consoleInput.Text;
+                    _consoleInput.Text = "";
+                    RunConsoleCommand(cmd);
+                }
+            };
+            pDock.Children.Add(_consoleInput);
+            promptWrap.Child = pDock;
+            Grid.SetRow(promptWrap, 2);
+            cGrid.Children.Add(promptWrap);
+
+            _consoleCard.Child = cGrid;
+            Grid.SetRow(_consoleCard, 2);
+            stage.Children.Add(_consoleCard);
+
+            // Footer telemetry strip
+            Border foot = new Border
+            {
+                Background = _panelBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 5, 10, 5),
+                Margin = new Thickness(0, 8, 0, 0)
+            };
+            _footStripText = new TextBlock
+            {
+                Text = "Accel 0 uu/s2  |  AeroDrag 0.0 N  |  P_drag 0 W  |  Gravity -650 uu/s2  |  Map Unknown  |  LUT -",
+                FontFamily = _monoFont,
+                FontSize = 10.5,
+                Foreground = _mutedBrush
+            };
+            foot.Child = _footStripText;
+            Grid.SetRow(foot, 3);
+            stage.Children.Add(foot);
+        }
+
+        private void BuildCompactStrip()
+        {
+            _compactStrip = new Border
+            {
+                Background = FrozenBrush(7, 10, 16, 220),
+                BorderBrush = _cyanBrush,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(6),
                 Visibility = Visibility.Collapsed
             };
-            _hudStripText = new TextBlock
+            DockPanel dock = new DockPanel();
+
+            TextBlock expTxt;
+            Border expBtn = MakePill("EXPAND", true, 70, delegate { SetHudMode(false); }, out expTxt);
+            DockPanel.SetDock(expBtn, Dock.Right);
+            dock.Children.Add(expBtn);
+
+            _hudStateBadge = new TextBlock
             {
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 13,
-                Foreground = _fgBrush,
-                Text = "RL Delta-Curve Lab HUD (DirectX GPU) - connecting..."
+                Text = "GROUND",
+                FontFamily = _monoFont,
+                FontSize = 11,
+                FontWeight = FontWeights.Bold,
+                Foreground = _emeraldBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0)
             };
-            _hudStrip.Child = _hudStripText;
-            Grid.SetRow(_hudStrip, 4);
-            _rootGrid.Children.Add(_hudStrip);
+            DockPanel.SetDock(_hudStateBadge, Dock.Right);
+            dock.Children.Add(_hudStateBadge);
+
+            StackPanel left = new StackPanel { Orientation = Orientation.Vertical, VerticalAlignment = VerticalAlignment.Center };
+            _hudLineMain = new TextBlock
+            {
+                Text = "DX // connecting...",
+                FontFamily = _monoFont,
+                FontSize = 12,
+                Foreground = _fgBrush
+            };
+            Border boostTrack = new Border
+            {
+                Width = 340,
+                Height = 5,
+                Background = FrozenBrush(24, 34, 52, 255),
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 5, 0, 0)
+            };
+            _hudBoostFill = new Border
+            {
+                Width = 340,
+                Height = 5,
+                Background = _amberBrush,
+                CornerRadius = new CornerRadius(3),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            boostTrack.Child = _hudBoostFill;
+            left.Children.Add(_hudLineMain);
+            left.Children.Add(boostTrack);
+            dock.Children.Add(left);
+
+            _compactStrip.Child = dock;
+            Grid.SetRow(_compactStrip, 2);
+            _mainLayout.Children.Add(_compactStrip);
         }
 
-        private void AddCard(Grid parent, int row, int col, string title, TextBlock badge, Canvas canvas)
+        private Border WrapScope(UIElement child, Thickness margin)
+        {
+            return new Border
+            {
+                Background = _scopeBgBrush,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Margin = margin,
+                Child = child
+            };
+        }
+
+        private Border MakeInstrumentCard(string title, TextBlock badge, UIElement content)
         {
             Border card = new Border
             {
-                Background = _cardBrush,
+                Background = _panelBrush,
                 BorderBrush = _borderBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(8),
-                Margin = new Thickness(4)
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(9)
             };
             Grid g = new Grid();
             g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-            DockPanel head = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+            DockPanel head = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
             TextBlock tb = new TextBlock
             {
                 Text = title,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = _fgBrush
+                FontFamily = _monoFont,
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
+                Foreground = _mutedBrush
             };
             DockPanel.SetDock(tb, Dock.Left);
             head.Children.Add(tb);
@@ -457,71 +933,53 @@ namespace RLDeltaDxHud
             {
                 BorderBrush = _borderBrush,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(5),
-                Child = canvas
+                CornerRadius = new CornerRadius(6),
+                Child = content
             };
             Grid.SetRow(wrap, 1);
             g.Children.Add(wrap);
             card.Child = g;
-            Grid.SetRow(card, row);
-            Grid.SetColumn(card, col);
-            parent.Children.Add(card);
+            return card;
         }
 
-        private TextBlock MakeBadge(string text)
+        private TextBlock MakeSectionHeader(string text)
         {
             return new TextBlock
             {
                 Text = text,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11,
-                Foreground = _accentBrush
-            };
-        }
-
-        private TextBlock MakeLabel(string text)
-        {
-            return new TextBlock
-            {
-                Text = text,
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                FontWeight = FontWeights.Bold,
                 Foreground = _mutedBrush,
-                FontSize = 11.5,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(6, 0, 4, 0)
+                Margin = new Thickness(1, 4, 0, 5)
             };
         }
 
-        private TextBlock MakeValueText(string text)
+        private TextBlock MakeBadge(string text, Brush color)
         {
             return new TextBlock
             {
                 Text = text,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 11.5,
-                Foreground = _fgBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-                Width = 36,
-                Margin = new Thickness(3, 0, 6, 0)
+                FontFamily = _monoFont,
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
+                Foreground = color
             };
         }
 
-        private ComboBox MakeCombo(string[] items, string selected)
+        private TextBlock MakeMonoVal(string text)
         {
-            ComboBox cb = new ComboBox
+            return new TextBlock
             {
-                Width = 104,
-                Margin = new Thickness(0, 2, 6, 2),
-                VerticalAlignment = VerticalAlignment.Center
+                Text = text,
+                FontFamily = _monoFont,
+                FontSize = 10.5,
+                Foreground = _fgBrush,
+                HorizontalAlignment = HorizontalAlignment.Right
             };
-            for (int i = 0; i < items.Length; i++)
-            {
-                cb.Items.Add(items[i]);
-            }
-            cb.SelectedItem = selected;
-            return cb;
         }
 
-        private Slider MakeSlider(double min, double max, double step, double val, double width)
+        private Slider MakeSlider(double min, double max, double step, double val)
         {
             return new Slider
             {
@@ -530,26 +988,156 @@ namespace RLDeltaDxHud
                 SmallChange = step,
                 LargeChange = step * 5.0,
                 Value = val,
-                Width = width,
-                VerticalAlignment = VerticalAlignment.Center
+                Margin = new Thickness(0, 1, 0, 4)
             };
         }
 
-        private Button MakeButton(string text, RoutedEventHandler handler)
+        private StackPanel MakeSliderRow(string label, Slider sl, TextBlock valText, Brush labelColor)
         {
-            Button btn = new Button
+            TextBlock lb = new TextBlock { Text = label, FontFamily = _monoFont, FontSize = 9.5, Foreground = labelColor };
+            return MakeCustomSliderRow(lb, sl, valText);
+        }
+
+        private StackPanel MakeCustomSliderRow(TextBlock lb, Slider sl, TextBlock valText)
+        {
+            StackPanel sp = new StackPanel { Margin = new Thickness(0, 0, 0, 3) };
+            DockPanel row = new DockPanel();
+            DockPanel.SetDock(valText, Dock.Right);
+            row.Children.Add(valText);
+            row.Children.Add(lb);
+            sp.Children.Add(row);
+            sp.Children.Add(sl);
+            return sp;
+        }
+
+        private Border MakePill(string text, bool active, double minW, Action onClick, out TextBlock labelOut)
+        {
+            TextBlock tb = new TextBlock
             {
-                Content = text,
-                Padding = new Thickness(8, 3, 8, 3),
-                Margin = new Thickness(4, 2, 0, 2),
-                Background = FrozenBrush(31, 41, 55, 255),
-                Foreground = _fgBrush,
+                Text = text,
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = active ? _cyanBrush : _mutedBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Border b = new Border
+            {
+                MinWidth = minW,
+                Padding = new Thickness(6, 4, 6, 4),
+                CornerRadius = new CornerRadius(5),
+                Background = active ? _pillActiveBg : _pillBgBrush,
+                BorderBrush = active ? _cyanBrush : _borderBrush,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                Child = tb
+            };
+            b.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                onClick();
+            };
+            labelOut = tb;
+            return b;
+        }
+
+        private Border MakeActionTile(string text, Brush accent, Action onClick, out TextBlock labelOut)
+        {
+            TextBlock tb = new TextBlock
+            {
+                Text = text,
+                FontFamily = _monoFont,
+                FontSize = 9.5,
+                FontWeight = FontWeights.Bold,
+                Foreground = accent,
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            Border b = new Border
+            {
+                Background = _pillBgBrush,
+                BorderBrush = accent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(6, 6, 6, 6),
+                Cursor = Cursors.Hand,
+                Child = tb
+            };
+            b.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                onClick();
+            };
+            labelOut = tb;
+            return b;
+        }
+
+        private Border MakeWinBtn(string glyph, Brush fg, Action onClick)
+        {
+            Border b = new Border
+            {
+                Width = 26,
+                Height = 22,
+                CornerRadius = new CornerRadius(4),
+                Background = _pillBgBrush,
                 BorderBrush = _borderBrush,
                 BorderThickness = new Thickness(1),
-                FontSize = 11.5
+                Margin = new Thickness(3, 0, 0, 0),
+                Cursor = Cursors.Hand,
+                Child = new TextBlock
+                {
+                    Text = glyph,
+                    FontFamily = _monoFont,
+                    FontSize = 10,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = fg,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
             };
-            btn.Click += handler;
-            return btn;
+            b.MouseLeftButtonUp += delegate(object s, MouseButtonEventArgs e)
+            {
+                e.Handled = true;
+                onClick();
+            };
+            return b;
+        }
+
+        private void SetPillState(Border b, TextBlock tb, bool active, string text)
+        {
+            if (text != null) tb.Text = text;
+            b.Background = active ? _pillActiveBg : _pillBgBrush;
+            b.BorderBrush = active ? _cyanBrush : _borderBrush;
+            tb.Foreground = active ? _cyanBrush : _mutedBrush;
+        }
+
+        private void RefreshPillGroups()
+        {
+            foreach (KeyValuePair<string, Border> kv in _modePills)
+            {
+                SetPillState(kv.Value, (TextBlock)kv.Value.Child, kv.Key == _activeMode, null);
+            }
+            foreach (KeyValuePair<string, Border> kv in _curvePills)
+            {
+                SetPillState(kv.Value, (TextBlock)kv.Value.Child, kv.Key == _activeFamily, null);
+            }
+            foreach (KeyValuePair<string, Border> kv in _simPills)
+            {
+                SetPillState(kv.Value, (TextBlock)kv.Value.Child, kv.Key == _activeManeuver, null);
+            }
+            _simGroup.Visibility = (_activeMode == "sim") ? Visibility.Visible : Visibility.Collapsed;
+            UpdateFormulaLabel(_activeFamily);
+        }
+
+        private void UpdateFormulaLabel(string family)
+        {
+            if (family == "speed_exp") _formulaText.Text = "f(a,v) = expm1(k_eff(v)*a) / expm1(k_eff(v))";
+            else if (family == "exponential") _formulaText.Text = "f(a)   = (exp(k*a) - 1) / (exp(k) - 1)";
+            else if (family == "power") _formulaText.Text = "f(a)   = sign(a) * |a| ^ Exp";
+            else if (family == "s_curve") _formulaText.Text = "f(a)   = lerp(a^p, smoothstep(a^p), b)";
+            else if (family == "dual_zone") _formulaText.Text = "f(a)   = piecewise power @ knee (kx, ky)";
+            else if (family == "newton_poly") _formulaText.Text = "N(a)   = sum f[x0..xj] prod(a - xi)";
+            else _formulaText.Text = "B(t)   = 28-step bisection cubic Bezier";
         }
 
         private void UpdateExpSliderRange(string family)
@@ -558,23 +1146,26 @@ namespace RLDeltaDxHud
             _updatingUi = true;
             if (family == "power" || family == "s_curve")
             {
-                _expLabel.Text = "Exp";
+                _expLabel.Text = "EXPONENT (p)";
                 _expSlider.Minimum = 0.25;
                 _expSlider.Maximum = 3.0;
                 _expSlider.SmallChange = 0.05;
             }
             else
             {
-                _expLabel.Text = "k";
+                _expLabel.Text = "CURVATURE (k)";
                 _expSlider.Minimum = -6.0;
                 _expSlider.Maximum = 6.0;
                 _expSlider.SmallChange = 0.1;
             }
+            _spdKSlider.IsEnabled = (family == "speed_exp");
+            _spdKLabel.Foreground = (family == "speed_exp") ? _violetBrush : _mutedBrush;
             _updatingUi = prev;
         }
 
         private void OnWindowLoaded(object sender, RoutedEventArgs e)
         {
+            Activate();
             if (_startHud)
             {
                 SetHudMode(true);
@@ -591,53 +1182,38 @@ namespace RLDeltaDxHud
             _running = false;
         }
 
-        private void OnToggleEngine(object sender, RoutedEventArgs e)
-        {
-            bool next = !_engineOn;
-            PostJson("/api/engine", "{\"enabled\":" + (next ? "true" : "false") + "}");
-        }
-
-        private void OnToggleHud(object sender, RoutedEventArgs e)
-        {
-            SetHudMode(!_hudMode);
-        }
-
         private void SetHudMode(bool enabled)
         {
+            if (enabled == _hudMode) return;
             _hudMode = enabled;
             if (_hudMode)
             {
-                _controlsPanel.Visibility = Visibility.Collapsed;
-                _statusBanner.Visibility = Visibility.Collapsed;
-                _canvasGrid.Visibility = Visibility.Collapsed;
-                _hudStrip.Visibility = Visibility.Visible;
-                _hudBtn.Content = "Full Lab";
+                _savedWidth = Width;
+                _savedHeight = Height;
+                _titleBar.Visibility = Visibility.Collapsed;
+                _bodyGrid.Visibility = Visibility.Collapsed;
+                _compactStrip.Visibility = Visibility.Visible;
+                _outerShell.CornerRadius = new CornerRadius(10);
                 Topmost = true;
-                _topmostBtn.Content = "Topmost: ON";
-                Height = 115;
-                Width = 860;
-                Background = FrozenBrush(11, 15, 20, 210);
+                SetPillState(_topmostBtn, _topmostBtnText, true, "TOP: ON");
+                SetPillState(_compactBtn, _compactBtnText, true, "FULL LAB");
+                WindowState = WindowState.Normal;
+                Width = 780;
+                Height = 76;
             }
             else
             {
-                _controlsPanel.Visibility = Visibility.Visible;
-                _statusBanner.Visibility = Visibility.Visible;
-                _canvasGrid.Visibility = Visibility.Visible;
-                _hudStrip.Visibility = Visibility.Collapsed;
-                _hudBtn.Content = "HUD Overlay";
-                Height = 760;
-                Width = 1120;
-                Background = _bgBrush;
+                _compactStrip.Visibility = Visibility.Collapsed;
+                _titleBar.Visibility = Visibility.Visible;
+                _bodyGrid.Visibility = Visibility.Visible;
+                _outerShell.CornerRadius = new CornerRadius(12);
+                SetPillState(_compactBtn, _compactBtnText, false, "COMPACT HUD");
+                Width = Math.Max(900, _savedWidth);
+                Height = Math.Max(600, _savedHeight);
             }
         }
 
-        private void OnToggleTopmost(object sender, RoutedEventArgs e)
-        {
-            Topmost = !Topmost;
-            _topmostBtn.Content = Topmost ? "Topmost: ON" : "Topmost: OFF";
-        }
-
-        private void OnToggleClickThrough(object sender, RoutedEventArgs e)
+        private void OnToggleClickThrough()
         {
             _clickThrough = !_clickThrough;
             try
@@ -661,13 +1237,19 @@ namespace RLDeltaDxHud
             {
                 _clickThrough = false;
             }
-            _clickThroughBtn.Content = _clickThrough ? "Click-Through: ON" : "Click-Through: OFF";
+            SetPillState(_clickBtn, _clickBtnText, _clickThrough, _clickThrough ? "CLICK: ON" : "CLICK: OFF");
         }
 
         private void PostJson(string path, string body)
         {
+            PostJsonWithCallback(path, body, null);
+        }
+
+        private void PostJsonWithCallback(string path, string body, Action<string> onResponse)
+        {
             ThreadPool.QueueUserWorkItem(delegate(object state)
             {
+                string respText = null;
                 try
                 {
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_baseUrl + path);
@@ -683,14 +1265,195 @@ namespace RLDeltaDxHud
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
-                        sr.ReadToEnd();
+                        respText = sr.ReadToEnd();
+                    }
+                }
+                catch { }
+                if (onResponse != null && respText != null)
+                {
+                    Dispatcher.BeginInvoke(new Action<string>(onResponse), DispatcherPriority.Normal, respText);
+                }
+            });
+        }
+
+        private void TriggerLuaJitConsole()
+        {
+            AppendConsoleLine("SYS", "Requesting standalone LuaJIT console via localhost API...", _violetBrush);
+            PostJsonWithCallback("/api/luajit-console", "{}", delegate(string respText)
+            {
+                try
+                {
+                    Dictionary<string, object> res = _json.Deserialize<Dictionary<string, object>>(respText);
+                    bool ok = GetBool(res, "launched", false);
+                    string cmd = GetString(res, "command", "luajit lua/rl_console_monitor.lua --live");
+                    if (ok)
+                    {
+                        AppendConsoleLine("GOOD", "Launched " + cmd, _emeraldBrush);
+                    }
+                    else
+                    {
+                        string reason = GetString(res, "reason", "LuaJIT unavailable");
+                        AppendConsoleLine("WARN", reason + " | Run: " + cmd, _amberBrush);
                     }
                 }
                 catch
                 {
-                    // Non-fatal UI post failure; SSE will show live state
+                    AppendConsoleLine("WARN", "Failed to parse LuaJIT response.", _amberBrush);
                 }
             });
+        }
+
+        private Brush LevelBrush(string level)
+        {
+            if (level == "MISTAKE") return _redBrush;
+            if (level == "WARN") return _amberBrush;
+            if (level == "GOOD") return _emeraldBrush;
+            if (level == "ACTION") return _cyanBrush;
+            return _violetBrush;
+        }
+
+        private void AppendConsoleLine(string level, string text, Brush color)
+        {
+            if (_consoleLines == null) return;
+            string ts = DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            TextBlock tb = new TextBlock
+            {
+                Text = "[" + ts + "] " + level + "  " + text,
+                FontFamily = _monoFont,
+                FontSize = 10,
+                Foreground = color,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 1, 0, 1)
+            };
+            _consoleLines.Children.Add(tb);
+            while (_consoleLines.Children.Count > 80)
+            {
+                _consoleLines.Children.RemoveAt(0);
+            }
+            if (_consoleScroll != null) _consoleScroll.ScrollToEnd();
+        }
+
+        private void RunConsoleCommand(string raw)
+        {
+            if (raw == null) return;
+            string line = raw.Trim();
+            if (line.Length == 0) return;
+            AppendConsoleLine("CMD", "> " + line, _violetBrush);
+            string[] parts = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            string cmd = parts[0].ToLowerInvariant();
+            string arg = (parts.Length > 1) ? parts[1].ToLowerInvariant() : "";
+            double numVal;
+
+            if (cmd == "help")
+            {
+                AppendConsoleLine("SYS", "help | mistakes | rec start|stop | luajit | mode live|xinput|kbm|sim | curve <name> | dz <v> | k <v> | kv <v> | tau <ms> | engine on|off | export | scan | refill | status | clear", _mutedBrush);
+            }
+            else if (cmd == "clear")
+            {
+                PostJson("/api/diagnostics/clear", "{}");
+                if (_consoleLines != null) _consoleLines.Children.Clear();
+                _lastDiagSeq = 0;
+                AppendConsoleLine("SYS", "Console cleared.", _violetBrush);
+            }
+            else if (cmd == "mistakes")
+            {
+                Dictionary<string, object> diag = GetDict(_latestState, "diagnostics");
+                int tot = (int)GetDouble(diag, "total_mistakes", 0.0);
+                int hits = (int)GetDouble(diag, "cone_hits", 0.0);
+                int miss = (int)GetDouble(diag, "cone_misses", 0.0);
+                Dictionary<string, object> counts = GetDict(diag, "mistake_counts");
+                StringBuilder sb = new StringBuilder();
+                if (counts != null)
+                {
+                    foreach (KeyValuePair<string, object> kv in counts)
+                    {
+                        if (sb.Length > 0) sb.Append(", ");
+                        sb.Append(kv.Key + ":" + Convert.ToString(kv.Value, CultureInfo.InvariantCulture));
+                    }
+                }
+                string detail = (sb.Length > 0) ? sb.ToString() : "none";
+                AppendConsoleLine(tot > 0 ? "MISTAKE" : "GOOD", "Mistakes=" + tot.ToString(CultureInfo.InvariantCulture) + " | Cone=" + hits.ToString(CultureInfo.InvariantCulture) + "/" + miss.ToString(CultureInfo.InvariantCulture) + " | " + detail, tot > 0 ? _redBrush : _emeraldBrush);
+            }
+            else if (cmd == "rec" && (arg == "start" || arg == "on"))
+            {
+                PostJson("/api/record", "{\"recording\":true}");
+            }
+            else if (cmd == "rec" && (arg == "stop" || arg == "off"))
+            {
+                PostJson("/api/record", "{\"recording\":false}");
+            }
+            else if (cmd == "luajit")
+            {
+                TriggerLuaJitConsole();
+            }
+            else if (cmd == "mode" && arg.Length > 0)
+            {
+                PostJson("/api/config", "{\"mode\":\"" + arg + "\"}");
+            }
+            else if (cmd == "curve" && arg.Length > 0)
+            {
+                PostJson("/api/config", "{\"family\":\"" + arg + "\"}");
+            }
+            else if (cmd == "dz" && double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out numVal))
+            {
+                PostJson("/api/config", "{\"deadzone\":" + FormatDouble(numVal, "F3") + "}");
+            }
+            else if (cmd == "k" && double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out numVal))
+            {
+                PostJson("/api/config", "{\"exp_k\":" + FormatDouble(numVal, "F3") + "}");
+            }
+            else if (cmd == "kv" && double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out numVal))
+            {
+                PostJson("/api/config", "{\"speed_coupling\":" + FormatDouble(numVal, "F3") + "}");
+            }
+            else if (cmd == "tau" && double.TryParse(arg, NumberStyles.Float, CultureInfo.InvariantCulture, out numVal))
+            {
+                PostJson("/api/config", "{\"tau_ms\":" + FormatDouble(numVal, "F1") + "}");
+            }
+            else if (cmd == "engine" && (arg == "on" || arg == "off"))
+            {
+                PostJson("/api/engine", "{\"enabled\":" + (arg == "on" ? "true" : "false") + "}");
+            }
+            else if (cmd == "export")
+            {
+                PostJsonWithCallback("/api/export-lut", "{}", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> res = _json.Deserialize<Dictionary<string, object>>(resp);
+                        AppendConsoleLine("GOOD", "Exported LUT " + GetString(res, "checksum_short", "-") + " (.json .hpp .rs .lua + TAInput_sync_snippet.ini)", _emeraldBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "scan")
+            {
+                PostJsonWithCallback("/api/replays/scan", "{}", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> res = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> rep = GetDict(res, "replays");
+                        AppendConsoleLine("SYS", "Replays parsed=" + ((int)GetDouble(rep, "parsed_count", 0.0)).ToString(CultureInfo.InvariantCulture), _cyanBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "refill")
+            {
+                PostJson("/api/config", "{\"refill_boost\":true}");
+                AppendConsoleLine("GOOD", "Boost tank refilled.", _emeraldBrush);
+            }
+            else if (cmd == "status")
+            {
+                Dictionary<string, object> cfg = GetDict(_latestState, "config");
+                Dictionary<string, object> stats = GetDict(_latestState, "stats");
+                AppendConsoleLine("SYS", "v" + GetString(_latestState, "version", "?") + " | mode=" + GetString(_latestState, "mode", "?") + " | curve=" + GetString(cfg, "family", "?") + " | hz=" + FormatDouble(GetDouble(stats, "effective_hz", 0.0), "F0") + " | rec=" + (_recording ? "ON" : "OFF"), _cyanBrush);
+            }
+            else
+            {
+                AppendConsoleLine("WARN", "Unknown command '" + cmd + "'. Type 'help'.", _amberBrush);
+            }
         }
 
         private void SseLoop()
@@ -706,7 +1469,12 @@ namespace RLDeltaDxHud
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
-                        Dispatcher.BeginInvoke(new Action(delegate { _statusPill.Text = "LIVE SSE (DirectX GPU)"; _statusPill.Foreground = _goodBrush; }));
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _liveDot.Fill = _emeraldBrush;
+                            _statusText.Text = "LIVE SSE";
+                            _statusText.Foreground = _emeraldBrush;
+                        }));
                         while (_running)
                         {
                             string line = sr.ReadLine();
@@ -728,7 +1496,12 @@ namespace RLDeltaDxHud
                 {
                     if (_running)
                     {
-                        Dispatcher.BeginInvoke(new Action(delegate { _statusPill.Text = "reconnecting..."; _statusPill.Foreground = _warnBrush; }));
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            _liveDot.Fill = _amberBrush;
+                            _statusText.Text = "RECONNECT";
+                            _statusText.Foreground = _amberBrush;
+                        }));
                         Thread.Sleep(500);
                     }
                 }
@@ -743,75 +1516,132 @@ namespace RLDeltaDxHud
             Dictionary<string, object> last = GetDict(stats, "last");
             Dictionary<string, object> ta = GetDict(st, "tainput");
             Dictionary<string, object> rep = GetDict(st, "replays");
+            Dictionary<string, object> diag = GetDict(st, "diagnostics");
+            Dictionary<string, object> rec = GetDict(st, "recorder");
+            Dictionary<string, object> lut = GetDict(st, "lut");
+            Dictionary<string, object> lw = GetDict(st, "log_watcher");
 
             string mode = GetString(st, "mode", "live");
             string family = GetString(cfg, "family", "speed_exp");
             string maneuver = GetString(st, "maneuver", "speedflip");
+            double cfgDz = GetDouble(cfg, "deadzone", 0.05);
+            double cfgExpK = GetDouble(cfg, "exp_k", 2.5);
+            double cfgSpdK = GetDouble(cfg, "speed_coupling", 2.5);
             _engineOn = GetBool(st, "engine_enabled", true);
 
             if (!_syncedOnce)
             {
                 _updatingUi = true;
-                _modeBox.SelectedItem = mode;
-                _curveBox.SelectedItem = family;
-                _maneuverBox.SelectedItem = maneuver;
-                _maneuverBox.IsEnabled = (mode == "sim");
+                _activeMode = mode;
+                _activeFamily = family;
+                _activeManeuver = maneuver;
                 UpdateExpSliderRange(family);
-                _dzSlider.Value = GetDouble(cfg, "deadzone", 0.05);
+                RefreshPillGroups();
+                _dzSlider.Value = cfgDz;
                 _expSlider.Value = (family == "power" || family == "s_curve")
                     ? GetDouble(cfg, "exponent", 1.35)
-                    : GetDouble(cfg, "exp_k", 2.5);
-                _spdKSlider.Value = GetDouble(cfg, "speed_coupling", 2.5);
+                    : cfgExpK;
+                _spdKSlider.Value = cfgSpdK;
                 _tauSlider.Value = GetDouble(st, "tau_ms", 0.0);
                 _updatingUi = false;
                 _syncedOnce = true;
             }
 
-            _engineBtn.Content = _engineOn ? "Engine: ON" : "Engine: OFF";
-            _engineBtn.BorderBrush = _engineOn ? _goodBrush : _badBrush;
+            _enginePillText.Text = _engineOn ? "ENGINE: ACTIVE" : "ENGINE: PAUSED";
+            _enginePillText.Foreground = _engineOn ? _emeraldBrush : _redBrush;
+            _enginePill.BorderBrush = _engineOn ? _emeraldBrush : _redBrush;
+            _liveDot.Fill = _engineOn ? _emeraldBrush : _amberBrush;
 
-            double effHz = GetDouble(stats, "effective_hz", 0.0);
-            _hzBadge.Text = _engineOn ? (FormatDouble(effHz, "F0") + " Hz") : "PAUSED";
-
-            // TAInput.ini & Replay Pipeline status
-            bool taExists = GetBool(ta, "exists", false);
-            if (taExists)
+            // TAInput & Replay cards
+            if (GetBool(ta, "exists", false))
             {
-                string taPath = GetString(ta, "path", "");
-                string dzTxt = FormatOptDouble(ta, "gamepad_deadzone");
-                string ddTxt = FormatOptDouble(ta, "dodge_deadzone");
-                string stTxt = FormatOptDouble(ta, "steering_sensitivity");
-                string arTxt = FormatOptDouble(ta, "aerial_sensitivity");
-                _taInputText.Text = "TAInput.ini: SYNCED | DZ=" + dzTxt + " DodgeDZ=" + ddTxt + " Steer=" + stTxt + " Air=" + arTxt + " | " + taPath;
-                _taInputText.Foreground = _goodBrush;
+                _taBadge.Text = "TAInput.ini // SYNCED";
+                _taBadge.Foreground = _emeraldBrush;
+                _taDetail.Text = "DZ=" + FormatOptDouble(ta, "gamepad_deadzone") +
+                    "  DDZ=" + FormatOptDouble(ta, "dodge_deadzone") +
+                    "  Steer=" + FormatOptDouble(ta, "steering_sensitivity") +
+                    "  Air=" + FormatOptDouble(ta, "aerial_sensitivity");
             }
             else
             {
-                _taInputText.Text = "TAInput.ini: NOT FOUND (read-only watch active on " + GetString(ta, "path", "Demos/Config") + ")";
-                _taInputText.Foreground = _warnBrush;
+                _taBadge.Text = "TAInput.ini // NOT FOUND";
+                _taBadge.Foreground = _amberBrush;
+                _taDetail.Text = "Watching Config\\TAInput.ini (read-only)";
             }
 
             int moved = (int)GetDouble(rep, "moved_count", 0.0);
             int parsedCount = (int)GetDouble(rep, "parsed_count", 0.0);
-            Dictionary<string, object> latestRep = GetDict(rep, "latest");
-            string repSummary = "Replays (" + GetString(rep, "action", "move") + "): moved=" + moved.ToString(CultureInfo.InvariantCulture) + " parsed=" + parsedCount.ToString(CultureInfo.InvariantCulture);
-            if (latestRep != null && latestRep.Count > 0)
+            _repBadge.Text = "REPLAYS // " + GetString(rep, "action", "move") + " (" + moved.ToString(CultureInfo.InvariantCulture) + "/" + parsedCount.ToString(CultureInfo.InvariantCulture) + ")";
+            Dictionary<string, object> latRep = GetDict(rep, "latest");
+            if (latRep != null && latRep.Count > 0)
             {
-                repSummary += " | latest: " + GetString(latestRep, "map_name", "?") + " " +
-                    ((int)GetDouble(latestRep, "team0_score", 0)).ToString(CultureInfo.InvariantCulture) + "-" +
-                    ((int)GetDouble(latestRep, "team1_score", 0)).ToString(CultureInfo.InvariantCulture) +
-                    " [" + GetString(latestRep, "player_name", "?") + "]";
+                _repDetail.Text = GetString(latRep, "map_name", "?") + " " +
+                    ((int)GetDouble(latRep, "team0_score", 0)).ToString(CultureInfo.InvariantCulture) + "-" +
+                    ((int)GetDouble(latRep, "team1_score", 0)).ToString(CultureInfo.InvariantCulture) +
+                    " [" + GetString(latRep, "player_name", "?") + "]";
             }
-            _replayText.Text = repSummary;
+            else
+            {
+                _repDetail.Text = "Ready: Demos -> replays\\archive";
+            }
 
+            // Sync Recorder tile & Diagnostic Console
+            _recording = GetBool(rec, "recording", false);
+            int recTicks = (int)GetDouble(rec, "ticks_recorded", 0.0);
+            if (_recTile != null && _recTileText != null)
+            {
+                _recTileText.Text = _recording ? "STOP REC (" + recTicks.ToString(CultureInfo.InvariantCulture) + ")" : "REC ACTIONS";
+                _recTileText.Foreground = _recording ? _amberBrush : _redBrush;
+                _recTile.BorderBrush = _recording ? _amberBrush : _redBrush;
+            }
+
+            if (diag != null && _consoleBadge != null)
+            {
+                int totalMistakes = (int)GetDouble(diag, "total_mistakes", 0.0);
+                int cHits = (int)GetDouble(diag, "cone_hits", 0.0);
+                int cMiss = (int)GetDouble(diag, "cone_misses", 0.0);
+                _consoleBadge.Text = "MISTAKES " + totalMistakes.ToString(CultureInfo.InvariantCulture) +
+                    " | CONE " + cHits.ToString(CultureInfo.InvariantCulture) + "/" + cMiss.ToString(CultureInfo.InvariantCulture) +
+                    " | REC " + (_recording ? "ON" : "OFF");
+                _consoleBadge.Foreground = (totalMistakes > 0) ? _redBrush : _emeraldBrush;
+
+                IList evList = diag.ContainsKey("events") ? (diag["events"] as IList) : null;
+                if (evList != null)
+                {
+                    for (int i = 0; i < evList.Count; i++)
+                    {
+                        Dictionary<string, object> ev = evList[i] as Dictionary<string, object>;
+                        if (ev == null) continue;
+                        int seq = (int)GetDouble(ev, "seq", 0.0);
+                        if (seq > _lastDiagSeq)
+                        {
+                            _lastDiagSeq = seq;
+                            string lv = GetString(ev, "level", "SYS");
+                            string code = GetString(ev, "code", "");
+                            string msg = GetString(ev, "message", "");
+                            string fix = GetString(ev, "fix", "");
+                            string lineText = code + ": " + msg + ((fix.Length > 0) ? " -> FIX: " + fix : "");
+                            AppendConsoleLine(lv, lineText, LevelBrush(lv));
+                        }
+                    }
+                }
+            }
+
+            double effHz = GetDouble(stats, "effective_hz", 0.0);
+            double jitUs = GetDouble(stats, "jitter_us", 0.0);
+            double dtMs = 0.0;
             if (last != null)
             {
-                double dtMs = GetDouble(last, "dt_ms", 0.0);
+                dtMs = GetDouble(last, "dt_ms", 0.0);
                 double d1 = GetDouble(last, "d_steer_dt", 0.0);
                 _dtHist.Add(dtMs);
-                if (_dtHist.Count > 120) _dtHist.RemoveAt(0);
+                if (_dtHist.Count > 140) _dtHist.RemoveAt(0);
                 _d1Hist.Add(d1);
-                if (_d1Hist.Count > 120) _d1Hist.RemoveAt(0);
+                if (_d1Hist.Count > 140) _d1Hist.RemoveAt(0);
+
+                _topKpiText.Text = (_engineOn ? FormatDouble(effHz, "F0") + " Hz" : "PAUSED") +
+                    "  |  dt " + FormatDouble(dtMs, "F2") + " ms" +
+                    "  |  jit " + FormatDouble(jitUs, "F0") + " us";
 
                 double speed = GetDouble(last, "speed_uu", 0.0);
                 double boostAmt = GetDouble(last, "rl_boost_amount", 100.0);
@@ -821,70 +1651,185 @@ namespace RLDeltaDxHud
                 bool flipCancel = GetBool(last, "rl_flip_cancel", false);
                 bool dodgeActive = GetBool(last, "rl_dodge_active", false);
                 bool grounded = GetBool(last, "rl_grounded", true);
-                bool inCone = GetBool(last, "speedflip_in_cone", false);
-                double coneDeg = GetDouble(last, "speedflip_angle_deg", 0.0);
+                string stateTag = flipCancel ? "FLIP-CANCEL" : (dodgeActive ? "DODGE" : (grounded ? "GROUND" : "AIR Z=" + FormatDouble(posZ, "F0")));
+                Brush stateCol = flipCancel ? _emeraldBrush : (dodgeActive ? _amberBrush : (grounded ? _emeraldBrush : _cyanBrush));
 
-                _curveBadge.Text = "k_eff=" + FormatDouble(effK, "F2") + " | v=" + FormatDouble(speed, "F0");
-                _coneBadge.Text = inCone ? "IN CONE" : (FormatDouble(coneDeg, "F0") + " deg");
-                _physBadge.Text = flipCancel ? "FLIP-CANCEL" : (dodgeActive ? "DODGE" : (grounded ? "GROUND" : ("AIR Z=" + FormatDouble(posZ, "F0"))));
-                _physBadge.Foreground = flipCancel ? _goodBrush : (dodgeActive ? _warnBrush : _accentBrush);
+                _curveBadge.Text = "k_eff=" + FormatDouble(effK, "F2") + "  |  v=" + FormatDouble(speed, "F0") + " uu/s";
+                _gaugeBadge.Text = stateTag;
+                _gaugeBadge.Foreground = stateCol;
+
+                double thrA = GetDouble(last, "rl_throttle_accel", 0.0);
+                double dragN = GetDouble(last, "drag_force_n", 0.0);
+                double dragW = GetDouble(last, "drag_power_w", 0.0);
+                _footStripText.Text = "SRC " + GetString(last, "source_name", "-") +
+                    "  |  Accel " + FormatDouble(thrA, "F0") + " uu/s2" +
+                    "  |  Drag " + FormatDouble(dragN, "F1") + " N (" + FormatDouble(dragW, "F0") + " W)" +
+                    "  |  g=-650 uu/s2" +
+                    "  |  Map " + GetString(lw, "map_name", "Unknown") +
+                    "  |  LUT " + GetString(lut, "checksum_short", "-");
 
                 if (_hudMode)
                 {
-                    _hudStripText.Text = "DX | " + GetString(last, "source_name", "-") +
-                        " | " + family + " (k=" + FormatDouble(effK, "F2") + ")" +
-                        " | v=" + FormatDouble(speed, "F0") + " uu/s" +
-                        " | Boost=" + FormatDouble(boostAmt, "F0") + "%" +
-                        " | w=" + FormatDouble(omegaNorm, "F2") + "/5.5" +
-                        " | Z=" + FormatDouble(posZ, "F0") +
-                        " | dt=" + FormatDouble(dtMs, "F2") + "ms" +
-                        " | " + _physBadge.Text;
+                    _hudLineMain.Text = "DX  " + GetString(last, "source_name", "-") +
+                        "  |  " + family + " (k=" + FormatDouble(effK, "F2") + ")" +
+                        "  |  " + FormatDouble(speed, "F0") + " uu/s" +
+                        "  |  BOOST " + FormatDouble(boostAmt, "F0") + "%" +
+                        "  |  w=" + FormatDouble(omegaNorm, "F2") + "/5.5" +
+                        "  |  " + FormatDouble(dtMs, "F2") + "ms";
+                    _hudStateBadge.Text = stateTag;
+                    _hudStateBadge.Foreground = stateCol;
+                    _hudBoostFill.Width = Math.Max(0.0, 340.0 * Clamp(boostAmt / 100.0, 0.0, 1.0));
+                    _hudBoostFill.Background = (boostAmt > 20.0) ? _amberBrush : _redBrush;
                 }
             }
 
             if (!_hudMode)
             {
-                DrawCurveCanvas(st, last);
+                DrawCurveCanvas(st, last, family, cfgDz, cfgExpK, cfgSpdK);
+                DrawGaugeCanvas(last);
                 DrawPolarCanvas(last);
-                DrawDtCanvas();
-                DrawPhysicsCanvas(last);
+                DrawAttitudeCanvas(last);
+                DrawScopeCanvas();
             }
         }
 
-        private void DrawCurveCanvas(Dictionary<string, object> st, Dictionary<string, object> last)
+        private static double EvalExp(double a, double k)
+        {
+            double ac = Clamp(a, 0.0, 1.0);
+            if (ac <= 0.0) return 0.0;
+            if (ac >= 1.0) return 1.0;
+            double kf = Clamp(k, -8.0, 8.0);
+            if (Math.Abs(kf) < 1e-6) return Clamp(ac * (1.0 + 0.5 * kf * (ac - 1.0)), 0.0, 1.0);
+            return Clamp((Math.Exp(kf * ac) - 1.0) / (Math.Exp(kf) - 1.0), 0.0, 1.0);
+        }
+
+        private void DrawGhostSpeedCurve(double dz, double kVal, Brush stroke)
+        {
+            double w = _curveCanvas.ActualWidth;
+            double h = _curveCanvas.ActualHeight;
+            Polyline poly = new Polyline { Stroke = stroke, StrokeThickness = 1.25, StrokeDashArray = new DoubleCollection { 4.0, 3.0 } };
+            int steps = 60;
+            for (int i = 0; i <= steps; i++)
+            {
+                double x = -1.0 + (2.0 * i) / steps;
+                double ax = Math.Abs(x);
+                double y = 0.0;
+                if (ax > dz)
+                {
+                    double norm = (ax - dz) / (1.0 - dz);
+                    double mag = EvalExp(norm, kVal);
+                    y = (x < 0.0) ? -mag : mag;
+                }
+                poly.Points.Add(new Point(((x + 1.0) * 0.5) * w, ((1.0 - y) * 0.5) * h));
+            }
+            _curveCanvas.Children.Add(poly);
+        }
+
+        private void DrawCurveCanvas(Dictionary<string, object> st, Dictionary<string, object> last, string family, double dz, double expK, double spdK)
         {
             _curveCanvas.Children.Clear();
             double w = _curveCanvas.ActualWidth;
             double h = _curveCanvas.ActualHeight;
             if (w < 40 || h < 40) return;
 
-            AddLine(_curveCanvas, 0, h * 0.5, w, h * 0.5, _borderBrush, 1.0, false);
-            AddLine(_curveCanvas, w * 0.5, 0, w * 0.5, h, _borderBrush, 1.0, false);
-            AddLine(_curveCanvas, 0, h, w, 0, FrozenBrush(80, 90, 105, 160), 1.0, true);
+            for (int i = 1; i < 4; i++)
+            {
+                AddLine(_curveCanvas, (w * i) / 4.0, 0, (w * i) / 4.0, h, _gridBrush, 1.0, false);
+                AddLine(_curveCanvas, 0, (h * i) / 4.0, w, (h * i) / 4.0, _gridBrush, 1.0, false);
+            }
+            AddLine(_curveCanvas, 0, h * 0.5, w, h * 0.5, _borderBrush, 1.2, false);
+            AddLine(_curveCanvas, w * 0.5, 0, w * 0.5, h, _borderBrush, 1.2, false);
+            AddLine(_curveCanvas, 0, h, w, 0, FrozenBrush(71, 85, 105, 160), 1.0, true);
 
-            ArrayList pts = st.ContainsKey("curve_points") ? (st["curve_points"] as ArrayList) : null;
+            if (family == "speed_exp")
+            {
+                DrawGhostSpeedCurve(dz, expK, _violetBrush);
+                DrawGhostSpeedCurve(dz, expK + spdK, _amberBrush);
+                TextBlock gl = new TextBlock
+                {
+                    Text = "Violet: v=0  |  Cyan: live v  |  Amber: v=2300",
+                    FontFamily = _monoFont,
+                    FontSize = 9.5,
+                    Foreground = _mutedBrush
+                };
+                Canvas.SetLeft(gl, 8);
+                Canvas.SetTop(gl, 6);
+                _curveCanvas.Children.Add(gl);
+            }
+
+            IList pts = (st != null && st.ContainsKey("curve_points")) ? (st["curve_points"] as IList) : null;
             if (pts != null && pts.Count > 1)
             {
-                Polyline poly = new Polyline();
-                poly.Stroke = _accentBrush;
-                poly.StrokeThickness = 2.0;
+                Polygon area = new Polygon { Fill = FrozenBrush(0, 229, 255, 22) };
+                Polyline line = new Polyline { Stroke = _cyanBrush, StrokeThickness = 2.4 };
+                area.Points.Add(new Point(0, h * 0.5));
                 for (int i = 0; i < pts.Count; i++)
                 {
-                    ArrayList pair = pts[i] as ArrayList;
+                    IList pair = pts[i] as IList;
                     if (pair == null || pair.Count < 2) continue;
                     double x = Convert.ToDouble(pair[0], CultureInfo.InvariantCulture);
                     double y = Convert.ToDouble(pair[1], CultureInfo.InvariantCulture);
-                    poly.Points.Add(new Point(((x + 1.0) * 0.5) * w, ((1.0 - y) * 0.5) * h));
+                    Point pt = new Point(((x + 1.0) * 0.5) * w, ((1.0 - y) * 0.5) * h);
+                    line.Points.Add(pt);
+                    area.Points.Add(pt);
                 }
-                _curveCanvas.Children.Add(poly);
+                area.Points.Add(new Point(w, h * 0.5));
+                _curveCanvas.Children.Add(area);
+                _curveCanvas.Children.Add(line);
             }
 
             if (last != null)
             {
                 double rx = GetDouble(last, "raw_steer", 0.0);
                 double ry = GetDouble(last, "smooth_steer", 0.0);
-                AddDot(_curveCanvas, ((rx + 1.0) * 0.5) * w, ((1.0 - ry) * 0.5) * h, 5.0, _goodBrush);
+                double px = ((rx + 1.0) * 0.5) * w;
+                double py = ((1.0 - ry) * 0.5) * h;
+                AddLine(_curveCanvas, px, 0, px, h, FrozenBrush(16, 185, 129, 80), 1.0, true);
+                AddLine(_curveCanvas, 0, py, w, py, FrozenBrush(16, 185, 129, 80), 1.0, true);
+                AddDot(_curveCanvas, px, py, 8.0, FrozenBrush(16, 185, 129, 70));
+                AddDot(_curveCanvas, px, py, 4.5, _emeraldBrush);
             }
+        }
+
+        private void DrawGaugeCanvas(Dictionary<string, object> last)
+        {
+            _gaugeCanvas.Children.Clear();
+            double w = _gaugeCanvas.ActualWidth;
+            double h = _gaugeCanvas.ActualHeight;
+            if (w < 60 || h < 60) return;
+
+            double speed = (last != null) ? GetDouble(last, "speed_uu", 0.0) : 0.0;
+            double boost = (last != null) ? GetDouble(last, "rl_boost_amount", 100.0) : 100.0;
+            double wasted = (last != null) ? GetDouble(last, "rl_boost_wasted", 0.0) : 0.0;
+
+            double cx = w * 0.5;
+            double cy = h * 0.54;
+            double rOuter = Math.Min(w, h) * 0.42;
+            double rInner = rOuter * 0.78;
+            double startDeg = 150.0;
+            double sweepDeg = 240.0;
+
+            // Tracks
+            DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg, startDeg + sweepDeg, _gridBrush, 9.0);
+            DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg + sweepDeg * (2200.0 / 2300.0), startDeg + sweepDeg, FrozenBrush(16, 185, 129, 100), 9.0);
+            DrawArc(_gaugeCanvas, cx, cy, rInner, startDeg, startDeg + sweepDeg, _gridBrush, 6.0);
+
+            // Active arcs
+            double spRatio = Clamp(speed / 2300.0, 0.0, 1.0);
+            if (spRatio > 0.005)
+            {
+                DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg, startDeg + sweepDeg * spRatio, speed >= 2200.0 ? _emeraldBrush : _cyanBrush, 9.0);
+            }
+            double bRatio = Clamp(boost / 100.0, 0.0, 1.0);
+            if (bRatio > 0.005)
+            {
+                DrawArc(_gaugeCanvas, cx, cy, rInner, startDeg, startDeg + sweepDeg * bRatio, boost > 20.0 ? _amberBrush : _redBrush, 6.0);
+            }
+
+            AddCenteredText(_gaugeCanvas, FormatDouble(speed, "F0"), cx, cy - 18, 22, _fgBrush, true);
+            AddCenteredText(_gaugeCanvas, "UU/S", cx, cy + 7, 9, _mutedBrush, false);
+            AddCenteredText(_gaugeCanvas, "BOOST " + FormatDouble(boost, "F0") + "%", cx, cy + rInner * 0.58, 10, _amberBrush, true);
+            AddCenteredText(_gaugeCanvas, "WASTE " + FormatDouble(wasted, "F1"), cx, cy + rInner * 0.80, 8.5, _mutedBrush, false);
         }
 
         private void DrawPolarCanvas(Dictionary<string, object> last)
@@ -892,22 +1837,21 @@ namespace RLDeltaDxHud
             _polarCanvas.Children.Clear();
             double w = _polarCanvas.ActualWidth;
             double h = _polarCanvas.ActualHeight;
-            if (w < 40 || h < 40) return;
+            if (w < 60 || h < 60) return;
 
             double cx = w * 0.5;
-            double cy = h * 0.5;
-            double r = Math.Min(w, h) * 0.41;
+            double cy = h * 0.52;
+            double r = Math.Min(w, h) * 0.40;
 
-            // 30-42 deg Speedflip wedges
-            Brush wedgeBrush = FrozenBrush(34, 197, 94, 50);
-            DrawWedge(_polarCanvas, cx, cy, r, -90.0 - 42.0, -90.0 - 30.0, wedgeBrush);
-            DrawWedge(_polarCanvas, cx, cy, r, -90.0 + 30.0, -90.0 + 42.0, wedgeBrush);
+            Brush wedge = FrozenBrush(16, 185, 129, 55);
+            DrawWedge(_polarCanvas, cx, cy, r, -90.0 - 42.0, -90.0 - 30.0, wedge);
+            DrawWedge(_polarCanvas, cx, cy, r, -90.0 + 30.0, -90.0 + 42.0, wedge);
 
-            double[] rings = new double[] { 0.25, 0.50, 0.75, 1.0 };
+            double[] rings = new double[] { 0.33, 0.66, 1.0 };
             for (int i = 0; i < rings.Length; i++)
             {
                 double rr = r * rings[i];
-                Ellipse el = new Ellipse { Width = rr * 2, Height = rr * 2, Stroke = _borderBrush, StrokeThickness = 1.0 };
+                Ellipse el = new Ellipse { Width = rr * 2, Height = rr * 2, Stroke = _gridBrush, StrokeThickness = 1.0 };
                 Canvas.SetLeft(el, cx - rr);
                 Canvas.SetTop(el, cy - rr);
                 _polarCanvas.Children.Add(el);
@@ -915,130 +1859,132 @@ namespace RLDeltaDxHud
             AddLine(_polarCanvas, cx - r, cy, cx + r, cy, _borderBrush, 1.0, false);
             AddLine(_polarCanvas, cx, cy - r, cx, cy + r, _borderBrush, 1.0, false);
 
+            string coneLabel = "30-42 DEG CONE";
+            Brush coneCol = _mutedBrush;
             if (last != null)
             {
                 double sx = GetDouble(last, "smooth_steer", 0.0);
                 double sy = GetDouble(last, "smooth_pitch", 0.0);
                 bool inCone = GetBool(last, "speedflip_in_cone", false);
-                Brush b = inCone ? _goodBrush : _accentBrush;
+                double deg = GetDouble(last, "speedflip_angle_deg", 0.0);
+                coneCol = inCone ? _emeraldBrush : _cyanBrush;
+                coneLabel = inCone ? "IN CONE (" + FormatDouble(deg, "F0") + " deg)" : FormatDouble(deg, "F0") + " deg";
                 double vx = cx + sx * r;
                 double vy = cy - sy * r;
-                AddLine(_polarCanvas, cx, cy, vx, vy, b, 2.5, false);
-                AddDot(_polarCanvas, vx, vy, 4.5, b);
+                AddLine(_polarCanvas, cx, cy, vx, vy, coneCol, 2.5, false);
+                AddDot(_polarCanvas, vx, vy, 5.0, coneCol);
             }
+            AddCenteredText(_polarCanvas, coneLabel, cx, 6, 9, coneCol, true);
         }
 
-        private void DrawDtCanvas()
+        private void DrawAttitudeCanvas(Dictionary<string, object> last)
         {
-            _dtCanvas.Children.Clear();
-            double w = _dtCanvas.ActualWidth;
-            double h = _dtCanvas.ActualHeight;
-            if (w < 40 || h < 40) return;
+            _attitudeCanvas.Children.Clear();
+            double w = _attitudeCanvas.ActualWidth;
+            double h = _attitudeCanvas.ActualHeight;
+            if (w < 80 || h < 50 || last == null) return;
 
-            // Fixed reference gridlines (no auto-scale jumping)
-            AddLine(_dtCanvas, 0, h * 0.5, w, h * 0.5, _borderBrush, 1.0, true);
-
-            TextBlock legend = new TextBlock
-            {
-                Text = "Amber: dt ms [FIXED 0..12]   |   Cyan: d(steer)/dt [FIXED -25..+25 1/s]",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 10.5,
-                Foreground = _mutedBrush
-            };
-            Canvas.SetLeft(legend, 6);
-            Canvas.SetTop(legend, 4);
-            _dtCanvas.Children.Add(legend);
-
-            if (_dtHist.Count >= 2)
-            {
-                Polyline dtLine = new Polyline { Stroke = _warnBrush, StrokeThickness = 1.8 };
-                for (int i = 0; i < _dtHist.Count; i++)
-                {
-                    double x = (i / (double)(_dtHist.Count - 1)) * w;
-                    double norm = Clamp(_dtHist[i] / 12.0, 0.0, 1.0);
-                    double y = (h - 6.0) - norm * (h - 26.0);
-                    dtLine.Points.Add(new Point(x, y));
-                }
-                _dtCanvas.Children.Add(dtLine);
-
-                Polyline d1Line = new Polyline { Stroke = _accentBrush, StrokeThickness = 1.6 };
-                for (int i = 0; i < _d1Hist.Count; i++)
-                {
-                    double x = (i / (double)(_d1Hist.Count - 1)) * w;
-                    double norm = Clamp(_d1Hist[i] / 25.0, -1.0, 1.0);
-                    double y = (h * 0.5 + 8.0) - norm * (h * 0.38);
-                    d1Line.Points.Add(new Point(x, y));
-                }
-                _dtCanvas.Children.Add(d1Line);
-            }
-        }
-
-        private void DrawPhysicsCanvas(Dictionary<string, object> last)
-        {
-            _physicsCanvas.Children.Clear();
-            double w = _physicsCanvas.ActualWidth;
-            double h = _physicsCanvas.ActualHeight;
-            if (w < 60 || h < 60 || last == null) return;
-
-            double speed = GetDouble(last, "speed_uu", 0.0);
-            double boostAmt = GetDouble(last, "rl_boost_amount", 100.0);
-            double wasted = GetDouble(last, "rl_boost_wasted", 0.0);
             double wx = GetDouble(last, "rl_air_wx", 0.0);
             double wy = GetDouble(last, "rl_air_wy", 0.0);
             double wz = GetDouble(last, "rl_air_wz", 0.0);
             double wNorm = GetDouble(last, "rl_omega_norm", 0.0);
             double pitchDeg = GetDouble(last, "rl_pitch_angle_deg", 0.0);
             double posZ = GetDouble(last, "rl_pos_z", 0.0);
-            double thrA = GetDouble(last, "rl_throttle_accel", 0.0);
-            double dragN = GetDouble(last, "drag_force_n", 0.0);
-            double dragW = GetDouble(last, "drag_power_w", 0.0);
 
-            double y = 10.0;
-            double rowStep = Math.Max(22.0, (h - 24.0) / 7.5);
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Speed " + FormatDouble(speed, "F0") + "/2300 uu/s", speed / 2300.0, speed >= 2200.0 ? _goodBrush : _accentBrush); y += rowStep;
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Boost Tank " + FormatDouble(boostAmt, "F1") + "% (wasted " + FormatDouble(wasted, "F1") + ")", boostAmt / 100.0, boostAmt > 20.0 ? _warnBrush : _badBrush); y += rowStep;
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Air ||omega|| " + FormatDouble(wNorm, "F2") + "/5.50 rad/s", wNorm / 5.5, _accentBrush); y += rowStep;
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Roll wx=" + FormatDouble(wx, "F2") + " rad/s", Math.Abs(wx) / 5.5, _goodBrush); y += rowStep;
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Pitch wy=" + FormatDouble(wy, "F2") + " (ang " + FormatDouble(pitchDeg, "F1") + " deg)", Math.Abs(wy) / 5.5, _accentBrush); y += rowStep;
-            DrawMeter(_physicsCanvas, 10, y, w - 20, "Yaw wz=" + FormatDouble(wz, "F2") + " | Z=" + FormatDouble(posZ, "F0") + " uu", Math.Abs(wz) / 5.5, _accentBrush); y += rowStep;
+            double pad = 10;
+            double colW = (w - pad * 3.0) * 0.5;
+            double step = Math.Max(22.0, (h - 14.0) / 2.2);
 
-            TextBlock foot = new TextBlock
-            {
-                Text = "ThrottleAccel=" + FormatDouble(thrA, "F0") + " uu/s2  |  AeroDrag=" + FormatDouble(dragN, "F1") + " N  |  P_drag=" + FormatDouble(dragW, "F0") + " W  |  Gravity=-650 uu/s2",
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 10.5,
-                Foreground = _mutedBrush
-            };
-            Canvas.SetLeft(foot, 10);
-            Canvas.SetTop(foot, Math.Min(h - 20, y));
-            _physicsCanvas.Children.Add(foot);
+            DrawBar(_attitudeCanvas, pad, 8, colW, "||omega|| " + FormatDouble(wNorm, "F2") + "/5.50", wNorm / 5.5, _cyanBrush);
+            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8, colW, "ROLL wx " + FormatDouble(wx, "F2"), Math.Abs(wx) / 5.5, _emeraldBrush);
+            DrawBar(_attitudeCanvas, pad, 8 + step, colW, "PITCH wy " + FormatDouble(wy, "F2") + " (" + FormatDouble(pitchDeg, "F0") + " deg)", Math.Abs(wy) / 5.5, _amberBrush);
+            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8 + step, colW, "YAW wz " + FormatDouble(wz, "F2") + " | Z=" + FormatDouble(posZ, "F0") + " uu", Math.Abs(wz) / 5.5, _violetBrush);
         }
 
-        private void DrawMeter(Canvas c, double x, double y, double w, string label, double ratio, Brush fill)
+        private void DrawScopeCanvas()
         {
-            TextBlock tb = new TextBlock
+            _scopeCanvas.Children.Clear();
+            double w = _scopeCanvas.ActualWidth;
+            double h = _scopeCanvas.ActualHeight;
+            if (w < 60 || h < 50) return;
+
+            double topPad = 20.0;
+            double botPad = 12.0;
+            double plotH = h - topPad - botPad;
+
+            for (int g = 0; g <= 3; g++)
             {
-                Text = label,
-                FontFamily = new FontFamily("Consolas"),
-                FontSize = 10.5,
-                Foreground = _fgBrush
+                double gy = topPad + (plotH * g) / 3.0;
+                AddLine(_scopeCanvas, 34, gy, w - 8, gy, _gridBrush, 1.0, g != 0 && g != 3);
+                string dtLab = FormatDouble(12.0 - g * 4.0, "F0");
+                TextBlock lb = new TextBlock { Text = dtLab, FontFamily = _monoFont, FontSize = 9, Foreground = _amberBrush };
+                Canvas.SetLeft(lb, 6);
+                Canvas.SetTop(lb, gy - 6);
+                _scopeCanvas.Children.Add(lb);
+            }
+
+            TextBlock legend = new TextBlock
+            {
+                Text = "AMBER: dt (ms) [FIXED 0..12]     |     CYAN: d(steer)/dt [FIXED -25..+25 1/s]",
+                FontFamily = _monoFont,
+                FontSize = 10,
+                FontWeight = FontWeights.Bold,
+                Foreground = _mutedBrush
             };
+            Canvas.SetLeft(legend, 36);
+            Canvas.SetTop(legend, 3);
+            _scopeCanvas.Children.Add(legend);
+
+            if (_dtHist.Count >= 2)
+            {
+                double xStart = 34.0;
+                double plotW = Math.Max(10.0, w - 42.0);
+                Polyline dtLine = new Polyline { Stroke = _amberBrush, StrokeThickness = 2.0 };
+                Polyline d1Line = new Polyline { Stroke = _cyanBrush, StrokeThickness = 1.8 };
+                for (int i = 0; i < _dtHist.Count; i++)
+                {
+                    double x = xStart + (i / (double)(_dtHist.Count - 1)) * plotW;
+                    double dtNorm = Clamp(_dtHist[i] / 12.0, 0.0, 1.0);
+                    dtLine.Points.Add(new Point(x, topPad + plotH * (1.0 - dtNorm)));
+
+                    double d1Norm = Clamp(_d1Hist[i] / 25.0, -1.0, 1.0);
+                    d1Line.Points.Add(new Point(x, topPad + plotH * 0.5 - d1Norm * (plotH * 0.45)));
+                }
+                _scopeCanvas.Children.Add(dtLine);
+                _scopeCanvas.Children.Add(d1Line);
+            }
+        }
+
+        private void DrawBar(Canvas c, double x, double y, double w, string label, double ratio, Brush fill)
+        {
+            TextBlock tb = new TextBlock { Text = label, FontFamily = _monoFont, FontSize = 9.5, Foreground = _fgBrush };
             Canvas.SetLeft(tb, x);
             Canvas.SetTop(tb, y);
             c.Children.Add(tb);
 
-            double barY = y + 14.0;
-            double barH = 6.0;
-            Rectangle bg = new Rectangle { Width = Math.Max(10, w), Height = barH, Fill = FrozenBrush(31, 41, 55, 255), RadiusX = 3, RadiusY = 3 };
+            Rectangle bg = new Rectangle { Width = Math.Max(10, w), Height = 6, Fill = _gridBrush, RadiusX = 3, RadiusY = 3 };
             Canvas.SetLeft(bg, x);
-            Canvas.SetTop(bg, barY);
+            Canvas.SetTop(bg, y + 14);
             c.Children.Add(bg);
 
-            double clamped = Clamp(ratio, 0.0, 1.0);
-            Rectangle fg = new Rectangle { Width = Math.Max(0, w * clamped), Height = barH, Fill = fill, RadiusX = 3, RadiusY = 3 };
+            Rectangle fg = new Rectangle { Width = Math.Max(0, w * Clamp(ratio, 0.0, 1.0)), Height = 6, Fill = fill, RadiusX = 3, RadiusY = 3 };
             Canvas.SetLeft(fg, x);
-            Canvas.SetTop(fg, barY);
+            Canvas.SetTop(fg, y + 14);
             c.Children.Add(fg);
+        }
+
+        private void DrawArc(Canvas c, double cx, double cy, double r, double startDeg, double endDeg, Brush stroke, double thickness)
+        {
+            double a1 = startDeg * Math.PI / 180.0;
+            double a2 = endDeg * Math.PI / 180.0;
+            Point p1 = new Point(cx + r * Math.Cos(a1), cy + r * Math.Sin(a1));
+            Point p2 = new Point(cx + r * Math.Cos(a2), cy + r * Math.Sin(a2));
+            bool isLarge = (endDeg - startDeg) > 180.0;
+            PathFigure pf = new PathFigure { StartPoint = p1, IsClosed = false };
+            pf.Segments.Add(new ArcSegment(p2, new Size(r, r), 0.0, isLarge, SweepDirection.Clockwise, true));
+            PathGeometry pg = new PathGeometry();
+            pg.Figures.Add(pf);
+            c.Children.Add(new System.Windows.Shapes.Path { Data = pg, Stroke = stroke, StrokeThickness = thickness });
         }
 
         private void DrawWedge(Canvas c, double cx, double cy, double r, double startDeg, double endDeg, Brush fill)
@@ -1055,13 +2001,27 @@ namespace RLDeltaDxHud
             c.Children.Add(new System.Windows.Shapes.Path { Data = pg, Fill = fill });
         }
 
+        private void AddCenteredText(Canvas c, string text, double cx, double y, double size, Brush color, bool bold)
+        {
+            TextBlock tb = new TextBlock
+            {
+                Text = text,
+                FontFamily = _monoFont,
+                FontSize = size,
+                FontWeight = bold ? FontWeights.Bold : FontWeights.Normal,
+                Foreground = color,
+                TextAlignment = TextAlignment.Center,
+                Width = 140
+            };
+            Canvas.SetLeft(tb, cx - 70);
+            Canvas.SetTop(tb, y);
+            c.Children.Add(tb);
+        }
+
         private void AddLine(Canvas c, double x1, double y1, double x2, double y2, Brush stroke, double thickness, bool dashed)
         {
             Line ln = new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = stroke, StrokeThickness = thickness };
-            if (dashed)
-            {
-                ln.StrokeDashArray = new DoubleCollection { 4.0, 4.0 };
-            }
+            if (dashed) ln.StrokeDashArray = new DoubleCollection { 4.0, 4.0 };
             c.Children.Add(ln);
         }
 

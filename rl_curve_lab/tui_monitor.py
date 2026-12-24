@@ -135,7 +135,7 @@ def render_dashboard_frame(state: dict, curve_points: list[tuple[float, float]])
 
     lines = [
         "\x1b[2J\x1b[H"
-        "\x1b[1;36m=== RL Delta-Curve Lab v2.1.0 (Passive / Zero-Admin) ===\x1b[0m",
+        "\x1b[1;36m=== RL Delta-Curve Lab v2.2.0 (Passive / Zero-Admin) ===\x1b[0m",
         f"Mode: {mode_str}  |  Map: {map_str}  |  TAInput: {ta_txt}  |  Replays: {rep_txt}",
         f"Hz: {eff_hz:6.1f}/{target_hz}  |  Curve: {cfg.get('family', 'speed_exp')} (k_eff={eff_k:.2f}, dz={cfg.get('deadzone', 0.05):.2f}, tau={state.get('tau_ms', 0.0):.1f}ms)",
         f"Control: {web_url}  |  LUT SHA-256: {lut.get('checksum_short', 'n/a')} (err={lut.get('max_abs_error', 0.0):.2e})",

@@ -1,6 +1,6 @@
 [project]
 name = "rl-delta-curve-lab"
-version = "2.1.0"
+version = "2.2.0"
 description = "Isolated, zero-Admin Rocket League response-curve, exponential/RL physics, modular pure Lua 5.4 engine, TAInput.ini sync, auto replay mover/exporter, and DirectX GPU HUD lab (passive/read-only)."
 readme = "README.md"
 requires-python = ">=3.10"

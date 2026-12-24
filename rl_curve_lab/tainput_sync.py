@@ -305,7 +305,7 @@ def export_sync_snippet(
     src_status = "SYNCED" if (profile and profile.exists) else "NOT FOUND"
 
     lines = [
-        "; RL Delta-Curve Lab v2.1.0 - Reviewable TAInput.ini Comparison Snippet",
+        "; RL Delta-Curve Lab v2.2.0 - Reviewable TAInput.ini Comparison Snippet",
         "; READ-ONLY SOURCE: This tool NEVER modifies Rocket League's TAInput.ini directly.",
         f"; Source Path  : {src_path} ({src_status})",
         f"; Active Curve : {cfg.family} (exp={cfg.exponent:.3f}, exp_k={cfg.exp_k:.3f}, speed_coupling={cfg.speed_coupling:.3f})",

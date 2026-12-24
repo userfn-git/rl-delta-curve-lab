@@ -1,4 +1,4 @@
-"""Rocket League Response-Curve, RL Physics, Pure Lua 5.4 Engine, TAInput.ini Sync & Replay Lab (v2.1.0, passive, zero-Admin)."""
+"""Rocket League Response-Curve, RL Physics, Pure Lua 5.4 / LuaJIT Engine, Diagnostics, TAInput.ini Sync & Replay Lab (v2.2.0, passive, zero-Admin)."""
 
 from .curves import (
     RL_CURVATURE_KNOTS,
@@ -21,6 +21,7 @@ from .curves import (
     torque_leakage_pct,
     turning_radius_uu,
 )
+from .diagnostics import DiagnosticEvent, MistakeDiagnosticsEngine, SessionActionRecorder
 from .lut_compiler import LUT_SIZE, CompiledLUT, compile_lut, export_lut_bundle, sample_lut
 from .newton_euler import (
     NewtonEulerParams,
@@ -47,7 +48,7 @@ from .tainput_sync import (
 )
 from .telemetry_bridge import TelemetryBridge
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 __all__ = [
     "LUT_SIZE",
@@ -55,6 +56,8 @@ __all__ = [
     "VALID_CURVE_FAMILIES",
     "CompiledLUT",
     "CurveConfig",
+    "DiagnosticEvent",
+    "MistakeDiagnosticsEngine",
     "NewtonEulerParams",
     "NewtonEulerSolver",
     "NewtonEulerState",
@@ -62,6 +65,7 @@ __all__ = [
     "RLPhysicsParams",
     "RLPhysicsState",
     "ReplayPipelineWatcher",
+    "SessionActionRecorder",
     "TAInputProfile",
     "TAInputSyncWatcher",
     "TelemetryBridge",

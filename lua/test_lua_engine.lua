@@ -1,4 +1,4 @@
--- Comprehensive pure Lua test, parity & 20,000-tick benchmark suite for RL Delta-Curve Lab v2.1.0.
+-- Comprehensive pure Lua test, parity & 20,000-tick benchmark suite for RL Delta-Curve Lab v2.2.0.
 
 local function script_dir()
     local info = debug.getinfo(1, "S")
@@ -113,6 +113,20 @@ if prof.pc_bindings.Boost[1] ~= "LeftMouseButton" then error("FAIL: TAInput bind
 -- 7. DeltaCurveEngine end-to-end 20,000-tick benchmark (Direct speed_exp & 4096-LUT)
 local bench_direct = delta_engine.benchmark(20000, "speed_exp", false)
 local bench_lut = delta_engine.benchmark(20000, "exponential", true)
+
+-- 8. Diagnostics parity test (supersonic waste, friction bleed, cone miss, flip cancel)
+local da = bridge.diagnostics.new_analyzer({ target_hz = 240 })
+for _ = 1, 20 do
+    da:step({ dt_ms = 10.0, speed_uu = 2300.0, boost = true, rl_boost_amount = 80.0, rl_boost_wasted = 6.0 })
+end
+da:step({ dt_ms = 4.0, speed_uu = 2280.0, raw_steer = 0.95, friction_bleed = true })
+da:step({ dt_ms = 4.0, speed_uu = 1500.0, smooth_steer = 0.25, smooth_pitch = 0.95, dodge = true, speedflip_in_cone = false, speedflip_angle_deg = 15.0 })
+da:step({ dt_ms = 4.0, speed_uu = 1600.0, rl_flip_cancel = true })
+local dsum = da:summary()
+if dsum.counts.SUPERSONIC_BOOST_WASTE < 1 then error("FAIL: diag supersonic waste") end
+if dsum.counts.FRICTION_BLEED < 1 then error("FAIL: diag friction bleed") end
+if dsum.counts.SPEEDFLIP_CONE_MISS < 1 then error("FAIL: diag cone miss") end
+if dsum.counts.FLIP_CANCEL_OK < 1 then error("FAIL: diag flip cancel") end
 
 print("LUA_TESTS_OK")
 print(string.format(

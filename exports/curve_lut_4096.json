@@ -7,7 +7,7 @@
   ],
   "checksum_sha256": "7c6caefe9dce5f28b41daa42eec199b8335336a45c36f1aba6df092e556302f4",
   "max_abs_error": 2.3388555476119745e-06,
-  "compile_time_ms": 29.4499,
+  "compile_time_ms": 26.9194,
   "config": {
     "family": "speed_exp",
     "deadzone": 0.05,

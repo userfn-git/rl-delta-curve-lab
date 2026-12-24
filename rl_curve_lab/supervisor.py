@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -11,6 +13,7 @@ import webbrowser
 
 from .curves import CurveConfig, clamp
 from .delta_engine import DeltaCurveEngine
+from .diagnostics import MistakeDiagnosticsEngine, SessionActionRecorder
 from .lut_compiler import export_lut_bundle
 from .replay_pipeline import ReplayPipelineWatcher
 from .sources import (
@@ -91,6 +94,8 @@ class LabSupervisor:
             action=replay_action,
             settle_polls=2,
         )
+        self.diagnostics = MistakeDiagnosticsEngine()
+        self.recorder = SessionActionRecorder(self.logs_dir / "sessions", self.exports_dir)
         self.logger = TelemetryRingLogger(log_dir=self.logs_dir)
         self.bridge = TelemetryBridge(
             state_path=self.logs_dir / "newton_bridge_state.json",
@@ -115,12 +120,23 @@ class LabSupervisor:
             if profile.pc_bindings:
                 self.kbm.update_bindings(profile.pc_bindings)
             export_sync_snippet(self.engine.config, self.engine.tau_s * 1000.0, profile, self.exports_dir)
+            self.diagnostics.add_system_event(
+                "SYS",
+                "TAINPUT_SYNC",
+                f"TAInput.ini synced (DZ={profile.gamepad_deadzone}, DDZ={profile.dodge_deadzone})",
+            )
             return True
         return False
 
     def scan_replays_now(self) -> dict:
         """Trigger an immediate replay scan/move/parse/export cycle and return pipeline status."""
         newly = self.replay_pipeline.scan_once()
+        if newly:
+            self.diagnostics.add_system_event(
+                "SYS",
+                "REPLAY_MOVED",
+                f"Processed {len(newly)} replay(s) -> replays/archive + JSON/CSV",
+            )
         return {
             "newly_processed": newly,
             "replays": self.replay_pipeline.status(),
@@ -171,7 +187,88 @@ class LabSupervisor:
         with self._lock:
             self._engine_enabled = bool(enabled)
         self.bridge.publish(self._build_bridge_payload("ACTIVE" if enabled else "PAUSED"), force=True)
+        self.diagnostics.add_system_event(
+            "SYS",
+            "ENGINE_STATE",
+            f"Engine {'ACTIVE' if enabled else 'PAUSED'}",
+        )
         return self.get_state_snapshot()
+
+    def set_recording(self, enabled: bool) -> dict:
+        """Start or stop scoped RL action recording (JSONL + CSV + LuaJIT table export)."""
+        if enabled:
+            status = self.recorder.start()
+            self.diagnostics.add_system_event(
+                "SYS",
+                "REC_START",
+                f"Recording scoped RL actions ({status['session_id']})",
+                "Controls & physics only (no OS text keylogging)",
+            )
+        else:
+            status = self.recorder.stop(self.diagnostics.snapshot(60))
+            self.diagnostics.add_system_event(
+                "SYS",
+                "REC_STOP",
+                f"Saved {status['ticks_recorded']} ticks -> CSV/JSONL + exports/latest_session_luajit.lua",
+            )
+        return {
+            "state_ok": True,
+            "recording_status": status,
+            "diagnostics": self.diagnostics.snapshot(60),
+        }
+
+    def clear_diagnostics(self) -> dict:
+        """Reset diagnostic events and mistake counters."""
+        return self.diagnostics.clear()
+
+    def launch_luajit_console(self) -> dict:
+        """Launch standalone pure LuaJIT/Lua console monitor (hardcoded script, shell=False, zero user args)."""
+        lua_bin = shutil.which("luajit") or shutil.which("lua5.4") or shutil.which("lua")
+        script = self.root_dir / "lua" / "rl_console_monitor.lua"
+        if not script.is_file():
+            script = Path(__file__).resolve().parent.parent / "lua" / "rl_console_monitor.lua"
+        cmd_label = f"{lua_bin or 'luajit'} lua/rl_console_monitor.lua --live"
+        if not lua_bin or not script.is_file():
+            reason = "luajit/lua not found on PATH (built-in Cockpit Console active)"
+            self.diagnostics.add_system_event(
+                "WARN",
+                "LUAJIT_MISSING",
+                reason,
+                "Install LuaJIT and run: luajit lua\\rl_console_monitor.lua --live",
+            )
+            return {
+                "launched": False,
+                "runtime": None,
+                "command": cmd_label,
+                "reason": reason,
+            }
+        try:
+            creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            subprocess.Popen(
+                [lua_bin, str(script), "--live"],
+                cwd=str(script.parent.parent),
+                shell=False,
+                creationflags=creationflags,
+            )
+            self.diagnostics.add_system_event(
+                "SYS",
+                "LUAJIT_LAUNCH",
+                f"Launched standalone LuaJIT console ({Path(lua_bin).name})",
+            )
+            return {
+                "launched": True,
+                "runtime": lua_bin,
+                "command": cmd_label,
+            }
+        except OSError as exc:
+            reason = f"Failed to start LuaJIT console: {exc}"
+            self.diagnostics.add_system_event("WARN", "LUAJIT_ERROR", reason)
+            return {
+                "launched": False,
+                "runtime": lua_bin,
+                "command": cmd_label,
+                "reason": reason,
+            }
 
     def export_current_lut(self) -> dict:
         lut = self.engine.lut
@@ -181,6 +278,11 @@ class LabSupervisor:
             self.engine.tau_s * 1000.0,
             self.tainput.profile,
             self.exports_dir,
+        )
+        self.diagnostics.add_system_event(
+            "SYS",
+            "LUT_EXPORT",
+            f"Exported LUT {lut.checksum_sha256[:12]} (.json .hpp .rs .lua + TAInput_sync_snippet.ini)",
         )
         return {
             "checksum_sha256": lut.checksum_sha256,
@@ -242,6 +344,8 @@ class LabSupervisor:
             "log_watcher": self.log_watcher.status(),
             "tainput": self.tainput.status(),
             "replays": self.replay_pipeline.status(),
+            "diagnostics": self.diagnostics.snapshot(60),
+            "recorder": self.recorder.status(),
             "bridge": self.bridge.status(),
             "web_url": web_url,
             "curve_points": self.engine.sample_curve_points(81, speed_uu=cur_speed),
@@ -327,6 +431,27 @@ class LabSupervisor:
                 integrate_speed=sample.speed_is_integrated,
             )
             tel_dict = tel.to_dict()
+            new_events = self.diagnostics.analyze_tick(
+                tel_dict,
+                raw_throttle=sample.throttle,
+                raw_boost=sample.boost,
+                raw_brake=sample.brake,
+                raw_jump=sample.jump,
+                raw_dodge=sample.dodge,
+                deadzone=self.engine.config.deadzone,
+                target_hz=hz,
+            )
+            self.recorder.record_tick(
+                tel_dict,
+                {
+                    "throttle": sample.throttle,
+                    "boost": sample.boost,
+                    "brake": sample.brake,
+                    "jump": sample.jump,
+                    "dodge": sample.dodge,
+                },
+                new_events,
+            )
             self.logger.record(tel_dict)
             self.bridge.publish(self._build_bridge_payload("TICK", tel_dict))
 
@@ -343,7 +468,13 @@ class LabSupervisor:
         while not self._stop_event.is_set():
             self.log_watcher.poll()
             self._sync_tainput_once()
-            self.replay_pipeline.scan_once()
+            newly = self.replay_pipeline.scan_once()
+            if newly:
+                self.diagnostics.add_system_event(
+                    "SYS",
+                    "REPLAY_MOVED",
+                    f"Processed {len(newly)} replay(s) -> replays/archive + JSON/CSV",
+                )
             self._stop_event.wait(0.5)
 
     def request_stop(self) -> None:
@@ -369,6 +500,9 @@ class LabSupervisor:
                 set_engine_enabled=self.set_engine_enabled,
                 get_replays=self.replay_pipeline.status,
                 scan_replays=self.scan_replays_now,
+                set_recording=self.set_recording,
+                launch_luajit_console=self.launch_luajit_console,
+                clear_diagnostics=self.clear_diagnostics,
                 host="127.0.0.1",
                 port=port,
             )
@@ -426,6 +560,9 @@ class LabSupervisor:
             if prev_sigterm is not None:
                 signal.signal(signal.SIGTERM, prev_sigterm)
 
+            if self.recorder.recording:
+                self.recorder.stop(self.diagnostics.snapshot(60))
+
             self.bridge.publish(self._build_bridge_payload("SHUTDOWN"), force=True)
             bridge_status = self.bridge.status()
             self.bridge.close()
@@ -444,6 +581,8 @@ class LabSupervisor:
                 "snippet_path": export_info["snippet_path"],
                 "tainput": self.tainput.status(),
                 "replays": self.replay_pipeline.status(),
+                "diagnostics": self.diagnostics.snapshot(60),
+                "recorder": self.recorder.status(),
                 "stats": self.engine.stats_snapshot(),
                 "log_watcher": self.log_watcher.status(),
                 "bridge": bridge_status,

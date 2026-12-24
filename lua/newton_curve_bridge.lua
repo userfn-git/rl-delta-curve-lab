@@ -1,5 +1,5 @@
--- Pure portable Lua 5.1 / LuaJIT / 5.4 facade for RL Delta-Curve Lab v2.1.0.
--- Zero FFI, zero OS hooks, zero input injection: purely symbolic math, RL physics & LUT sampling.
+-- Pure portable Lua 5.1 / LuaJIT / 5.4 facade for RL Delta-Curve Lab v2.2.0.
+-- Zero FFI, zero OS hooks, zero input injection: purely symbolic math, RL physics, diagnostics & LUT sampling.
 
 local function script_dir()
     local info = debug.getinfo(1, "S")
@@ -21,13 +21,15 @@ local curves = load_sibling("rl_curves")
 local rl_physics = load_sibling("rl_physics")
 local delta_engine = load_sibling("rl_delta_engine")
 local tainput = load_sibling("tainput_parser")
+local diagnostics = load_sibling("rl_diagnostics")
 
 local M = {
-    VERSION = "2.1.0",
+    VERSION = "2.2.0",
     curves = curves,
     rl_physics = rl_physics,
     delta_engine = delta_engine,
     tainput = tainput,
+    diagnostics = diagnostics,
 }
 
 -- Preserve all v1.x / v2.0 top-level symbolic math exports

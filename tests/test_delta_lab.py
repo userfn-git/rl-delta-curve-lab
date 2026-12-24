@@ -785,8 +785,141 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
         # Guard against C# 6+ syntax incompatible with .NET Framework 4.x csc.exe
         for bad_cs in ('$"', "?.", "out var ", "nameof("):
             self.assertNotIn(bad_cs, cs_txt, f"C# 6+ syntax {bad_cs!r} found in RLDeltaDxHud.cs")
+        # Guard against shell execution inside the DirectX HUD process
+        for bad_exec in ("Process.Start", "cmd.exe", "powershell"):
+            self.assertNotIn(bad_exec.lower(), cs_txt.lower(), f"Disallowed shell token {bad_exec!r} in RLDeltaDxHud.cs")
         self.assertIn("CultureInfo.InvariantCulture", cs_txt)
         self.assertIn("RenderCapability.Tier", cs_txt)
+
+        from rl_curve_lab.web_scope import WEB_SCOPE_HTML
+
+        for token in ("REC ACTIONS", "LUAJIT CONSOLE", "MISTAKE"):
+            self.assertIn(token, cs_txt, f"Missing {token!r} in RLDeltaDxHud.cs")
+            self.assertIn(token, WEB_SCOPE_HTML, f"Missing {token!r} in WEB_SCOPE_HTML")
+
+    def test_mistake_diagnostics_and_scoped_session_recorder(self) -> None:
+        from rl_curve_lab.diagnostics import MistakeDiagnosticsEngine, SessionActionRecorder
+
+        diag = MistakeDiagnosticsEngine()
+        # 1. Supersonic boost waste (>= 0.15s held at >= 2200 uu/s)
+        for i in range(20):
+            diag.analyze_tick(
+                {"dt_ms": 10.0, "speed_uu": 2300.0, "rl_boost_amount": 80.0, "rl_boost_wasted": 5.0},
+                raw_boost=True,
+                now_s=1.0 + i * 0.01,
+            )
+        # 2. Friction bleed + jitter spike
+        diag.analyze_tick(
+            {"dt_ms": 15.0, "speed_uu": 2280.0, "raw_steer": 0.95, "friction_bleed": True},
+            target_hz=240,
+            now_s=2.0,
+        )
+        # 3. Speedflip cone MISS (15 deg)
+        diag.analyze_tick(
+            {
+                "dt_ms": 4.0,
+                "speed_uu": 1500.0,
+                "smooth_steer": 0.25,
+                "smooth_pitch": 0.95,
+                "rl_dodge_active": True,
+                "speedflip_in_cone": False,
+                "speedflip_angle_deg": 15.0,
+            },
+            raw_dodge=True,
+            now_s=3.0,
+        )
+        diag.analyze_tick({"dt_ms": 4.0, "speed_uu": 1500.0}, raw_dodge=False, now_s=3.05)
+        # 4. Speedflip cone HIT (35 deg) + Flip Cancel OK
+        diag.analyze_tick(
+            {
+                "dt_ms": 4.0,
+                "speed_uu": 1600.0,
+                "smooth_steer": 0.57,
+                "smooth_pitch": 0.82,
+                "rl_dodge_active": True,
+                "speedflip_in_cone": True,
+                "speedflip_angle_deg": 35.0,
+                "rl_flip_cancel": True,
+            },
+            raw_dodge=True,
+            now_s=4.0,
+        )
+        snap = diag.snapshot()
+        counts = snap["mistake_counts"]
+        self.assertGreaterEqual(counts.get("SUPERSONIC_BOOST_WASTE", 0), 1)
+        self.assertGreaterEqual(counts.get("FRICTION_BLEED", 0), 1)
+        self.assertGreaterEqual(counts.get("JITTER_SPIKE", 0), 1)
+        self.assertGreaterEqual(counts.get("SPEEDFLIP_CONE_MISS", 0), 1)
+        self.assertEqual(snap["cone_hits"], 1)
+        self.assertEqual(snap["cone_misses"], 1)
+        codes = {e["code"] for e in snap["events"]}
+        self.assertIn("FLIP_CANCEL_OK", codes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = SessionActionRecorder(Path(tmp) / "sessions", Path(tmp) / "exports")
+            st = rec.start()
+            self.assertTrue(st["recording"])
+            rec.record_tick(
+                {"tick_index": 1, "dt_ms": 4.1, "source_name": "sim:speedflip", "raw_steer": 0.5, "raw_pitch": 0.8, "speed_uu": 1500.0},
+                {"throttle": 1.0, "boost": True, "brake": False, "jump": True, "dodge": False},
+                [],
+            )
+            done = rec.stop(snap)
+            self.assertFalse(done["recording"])
+            self.assertEqual(done["ticks_recorded"], 1)
+            self.assertTrue(Path(done["jsonl_path"]).is_file())
+            self.assertTrue(Path(done["csv_path"]).is_file())
+            lua_report = Path(done["lua_report_path"])
+            self.assertTrue(lua_report.is_file())
+            lua_txt = lua_report.read_text(encoding="ascii")
+            self.assertIn("session_id =", lua_txt)
+            self.assertIn("recent_events =", lua_txt)
+
+            # Verify new WebScopeServer endpoints (/api/record, /api/luajit-console, /api/diagnostics/clear)
+            sup = LabSupervisor(root_dir=tmp, mode="sim", enable_tui=False, enable_web=False, udp_port=0)
+            server = WebScopeServer(
+                get_state=sup.get_state_snapshot,
+                apply_config=sup.apply_config,
+                export_lut=sup.export_current_lut,
+                set_engine_enabled=sup.set_engine_enabled,
+                set_recording=sup.set_recording,
+                launch_luajit_console=sup.launch_luajit_console,
+                clear_diagnostics=sup.clear_diagnostics,
+                host="127.0.0.1",
+                port=0,
+            )
+            url = server.start()
+            try:
+                r1 = request.Request(
+                    f"{url}/api/record",
+                    data=json.dumps({"recording": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                d1 = json.loads(request.urlopen(r1, timeout=3).read().decode("utf-8"))
+                self.assertTrue(d1["recording_status"]["recording"])
+
+                r2 = request.Request(
+                    f"{url}/api/record",
+                    data=json.dumps({"recording": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                d2 = json.loads(request.urlopen(r2, timeout=3).read().decode("utf-8"))
+                self.assertFalse(d2["recording_status"]["recording"])
+
+                r3 = request.Request(f"{url}/api/luajit-console", data=b"{}", method="POST")
+                d3 = json.loads(request.urlopen(r3, timeout=3).read().decode("utf-8"))
+                self.assertIn("launched", d3)
+                self.assertIn("rl_console_monitor.lua", d3["command"])
+
+                r4 = request.Request(f"{url}/api/diagnostics/clear", data=b"{}", method="POST")
+                d4 = json.loads(request.urlopen(r4, timeout=3).read().decode("utf-8"))
+                self.assertEqual(d4["total_mistakes"], 0)
+            finally:
+                server.stop()
+                sup.bridge.close()
+                sup.logger.close()
 
     def test_benchmark_module_runs_cleanly(self) -> None:
         from rl_curve_lab.benchmark import run_benchmark
@@ -803,6 +936,8 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
             "lua/rl_physics.lua",
             "lua/tainput_parser.lua",
             "lua/rl_delta_engine.lua",
+            "lua/rl_diagnostics.lua",
+            "lua/rl_console_monitor.lua",
             "lua/newton_curve_bridge.lua",
             "lua/test_lua_engine.lua",
         )
@@ -880,6 +1015,14 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
         wx_py = exact_linear_damped_step(0.5, p.air_torque[0] * 0.8, p.air_damping[0], 0.05)
         self.assertLess(abs(data["air_wx"] - wx_py), 1e-9)
         self.assertTrue(data["flip_cancel"])
+
+        mon = subprocess.run(
+            [lua_bin, str(ROOT_DIR / "lua" / "rl_console_monitor.lua"), "--self-test"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("LUA_CONSOLE_SELF_TEST_OK", mon.stdout)
 
 
 if __name__ == "__main__":
