@@ -3,6 +3,13 @@
 
 local M = {}
 
+local abs = math.abs
+local sqrt = math.sqrt
+local exp = math.exp
+local min = math.min
+local max = math.max
+local floor = math.floor
+local deg = math.deg
 local atan2_fn = math.atan2 or math.atan
 
 M.VALID_CURVE_FAMILIES = {

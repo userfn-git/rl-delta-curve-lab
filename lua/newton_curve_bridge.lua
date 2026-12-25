@@ -1,4 +1,4 @@
--- Pure portable Lua 5.1 / LuaJIT / 5.4 facade for RL Delta-Curve Lab v2.2.0.
+-- Pure portable Lua 5.1 / LuaJIT / 5.4 facade for RL Delta-Curve Lab v2.2.1.
 -- Zero FFI, zero OS hooks, zero input injection: purely symbolic math, RL physics, diagnostics & LUT sampling.
 
 local function script_dir()
@@ -24,7 +24,7 @@ local tainput = load_sibling("tainput_parser")
 local diagnostics = load_sibling("rl_diagnostics")
 
 local M = {
-    VERSION = "2.2.0",
+    VERSION = "2.2.1",
     curves = curves,
     rl_physics = rl_physics,
     delta_engine = delta_engine,

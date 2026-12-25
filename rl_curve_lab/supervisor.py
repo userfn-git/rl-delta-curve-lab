@@ -1,4 +1,4 @@
-"""Unified supervisor orchestrating Environment, Delta Curve Engine, Watcher, Web Scope & TUI."""
+"""Unified supervisor orchestrating Environment, Delta Curve Engine, 4-Layer DB, Rules, ML Advisor, Web & TUI."""
 
 from __future__ import annotations
 
@@ -12,10 +12,19 @@ import time
 import webbrowser
 
 from .curves import CurveConfig, clamp
+from .data_layers import DataLayerManager
 from .delta_engine import DeltaCurveEngine
+from .di_pipeline import (
+    QuadBindingProfile,
+    ServiceContainer,
+    SyntheticSignalInjector,
+    TelemetryHookPipeline,
+)
 from .diagnostics import MistakeDiagnosticsEngine, SessionActionRecorder
 from .lut_compiler import export_lut_bundle
+from .ml_advisor import PassiveMLAdvisor
 from .replay_pipeline import ReplayPipelineWatcher
+from .runtime_rules import RuntimeRulesEngine
 from .sources import (
     MANEUVER_PRESETS,
     LaunchLogWatcher,
@@ -24,6 +33,7 @@ from .sources import (
     TAInputKbmReader,
     XInputReader,
 )
+from .stream_algorithms import InterfacePacingSuite
 from .tainput_sync import TAInputSyncWatcher, export_sync_snippet
 from .telemetry import TelemetryRingLogger
 from .telemetry_bridge import TelemetryBridge
@@ -34,7 +44,7 @@ VALID_MODES: tuple[str, ...] = ("live", "auto", "xinput", "kbm", "sim")
 
 
 class LabSupervisor:
-    """Coordinates passive curve engine, XInput/KBM/sim, Launch.log, TAInput.ini sync, Replay pipeline, Bridge, UI & TUI."""
+    """Coordinates passive curve engine, XInput/KBM/sim, 4-layer DB, rules, ML advisor, DI pipeline, Bridge, UI & TUI."""
 
     def __init__(
         self,
@@ -77,6 +87,16 @@ class LabSupervisor:
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
 
+        # Core rules, algorithms, DI & ML advisor
+        self.rules = RuntimeRulesEngine()
+        self.rules.audit_environment(host="127.0.0.1", udp_host="127.0.0.1")
+        self.algorithms = InterfacePacingSuite()
+        self.container = ServiceContainer()
+        self.hooks = TelemetryHookPipeline()
+        self.signal_injector = SyntheticSignalInjector()
+        self.bindings = QuadBindingProfile()
+        self.ml_advisor = PassiveMLAdvisor()
+
         self.engine = DeltaCurveEngine(
             config=curve_config if curve_config is not None else CurveConfig(),
             tau_s=max(0.0, float(tau_ms) / 1000.0),
@@ -84,7 +104,7 @@ class LabSupervisor:
         )
         self.simulator = ManeuverSimulator(preset=maneuver)
         self.xinput = XInputReader(controller_index=0)
-        self.kbm = TAInputKbmReader()
+        self.kbm = TAInputKbmReader(focus_gate=self.rules.config.kbm_focus_gate)
         self.log_watcher = LaunchLogWatcher(log_path=log_path)
         self.tainput = TAInputSyncWatcher(custom_path=tainput_path)
         self.replay_pipeline = ReplayPipelineWatcher(
@@ -97,19 +117,43 @@ class LabSupervisor:
         self.diagnostics = MistakeDiagnosticsEngine()
         self.recorder = SessionActionRecorder(self.logs_dir / "sessions", self.exports_dir)
         self.logger = TelemetryRingLogger(log_dir=self.logs_dir)
+        self.data_layers = DataLayerManager(
+            logs_dir=self.logs_dir,
+            exports_dir=self.exports_dir,
+            max_pending_rows=self.rules.config.max_pending_db_rows,
+        )
         self.bridge = TelemetryBridge(
             state_path=self.logs_dir / "newton_bridge_state.json",
             udp_host="127.0.0.1",
             udp_port=udp_port,
             min_interval_s=0.05,
+            file_interval_s=0.50,
             enabled=enable_bridge,
         )
+
+        # Register internal services in DI container
+        self.container.register("rules", self.rules)
+        self.container.register("algorithms", self.algorithms)
+        self.container.register("hooks", self.hooks)
+        self.container.register("signal_injector", self.signal_injector)
+        self.container.register("bindings", self.bindings)
+        self.container.register("ml_advisor", self.ml_advisor)
+        self.container.register("engine", self.engine)
+        self.container.register("diagnostics", self.diagnostics)
+        self.container.register("data_layers", self.data_layers)
+        self.container.register("bridge", self.bridge)
+
         self.web_scope: WebScopeServer | None = None
         self._web_url: str | None = None
 
         self._engine_thread: threading.Thread | None = None
         self._watcher_thread: threading.Thread | None = None
         self._start_time_s = 0.0
+        self._engine_errors = 0
+        self._last_engine_error = ""
+        self._last_engine_heartbeat = 0.0
+        self._last_watcher_heartbeat = 0.0
+        self._last_err_diag_s = 0.0
 
     def _sync_tainput_once(self) -> bool:
         changed, profile = self.tainput.poll()
@@ -132,6 +176,7 @@ class LabSupervisor:
         """Trigger an immediate replay scan/move/parse/export cycle and return pipeline status."""
         newly = self.replay_pipeline.scan_once()
         if newly:
+            self.data_layers.record_replays(newly)
             self.diagnostics.add_system_event(
                 "SYS",
                 "REPLAY_MOVED",
@@ -141,6 +186,53 @@ class LabSupervisor:
             "newly_processed": newly,
             "replays": self.replay_pipeline.status(),
         }
+
+    def get_rl_status(self) -> dict:
+        st = self.log_watcher.rl_status()
+        st["hardware_focus"] = self.kbm.status()
+        return st
+
+    def get_hardware_status(self) -> dict:
+        return {
+            "xinput": self.xinput.status(),
+            "kbm": self.kbm.status(),
+            "mode": self.mode,
+        }
+
+    def get_rules(self) -> dict:
+        return self.rules.status()
+
+    def update_rules(self, patch: dict) -> dict:
+        status = self.rules.update_rules(patch)
+        cfg = self.rules.config
+        self.kbm.focus_gate = cfg.kbm_focus_gate
+        self.data_layers.l3_bridge._max_pending = max(128, int(cfg.max_pending_db_rows))
+        if self.web_scope is not None:
+            self.web_scope.set_max_sse_clients(cfg.max_sse_clients)
+        return status
+
+    def configure_signal_injection(self, patch: dict) -> dict:
+        if not isinstance(patch, dict):
+            return self.signal_injector.status()
+        kind = str(patch.get("kind", "none"))
+        amplitude = float(patch.get("amplitude", 0.25))
+        duration_s = float(patch.get("duration_s", 3.0))
+        status = self.signal_injector.configure(kind=kind, amplitude=amplitude, duration_s=duration_s)
+        status["active_mode"] = self.mode
+        status["applied_only_in_sim"] = True
+        return status
+
+    def get_bindings(self) -> dict:
+        return self.bindings.status()
+
+    def update_bindings(self, patch: dict) -> dict:
+        if isinstance(patch, dict) and "button" in patch and "slot" in patch:
+            return self.bindings.set_slot(
+                str(patch["button"]),
+                str(patch["slot"]),
+                str(patch.get("label", "")),
+            )
+        return self.bindings.status()
 
     def _build_bridge_payload(self, event: str, tel_dict: dict | None = None) -> dict:
         cfg = self.engine.config
@@ -178,6 +270,8 @@ class LabSupervisor:
             "drag_force_n": round(float(last.get("drag_force_n", 0.0)), 3),
             "drag_power_w": round(float(last.get("drag_power_w", 0.0)), 2),
             "speedflip_in_cone": bool(last.get("speedflip_in_cone", False)),
+            "ema_alpha": round(float(last.get("ema_alpha", 1.0)), 5),
+            "point_pull_delta": round(float(last.get("point_pull_delta", 0.0)), 5),
             "tainput_synced": bool(self.tainput.status().get("exists", False)),
             "map_name": self.log_watcher.map_name,
         }
@@ -293,27 +387,43 @@ class LabSupervisor:
         }
 
     def apply_config(self, patch: dict) -> dict:
+        if "kbm_focus_gate" in patch or "kbm_require_rl_focus" in patch:
+            fg = bool(patch.get("kbm_focus_gate", patch.get("kbm_require_rl_focus", True)))
+            self.update_rules({"kbm_focus_gate": fg})
+
         with self._lock:
+            refill = bool(patch.get("refill_boost"))
             if "maneuver" in patch:
                 preset = str(patch["maneuver"])
                 if preset not in MANEUVER_PRESETS:
                     raise ValueError(f"Unsupported maneuver preset: {preset!r}")
                 self.simulator.preset = preset
+                refill = True
             if "target_hz" in patch:
                 self._target_hz = int(clamp(float(patch["target_hz"]), 10.0, 1000.0))
             if "mode" in patch and patch["mode"] in VALID_MODES:
                 self.mode = str(patch["mode"])
+                if self.mode == "sim":
+                    refill = True
             if "engine_enabled" in patch:
                 self._engine_enabled = bool(patch["engine_enabled"])
-            if patch.get("refill_boost"):
+            if refill:
                 self.engine.refill_boost()
             engine_patch = {
                 k: v
                 for k, v in patch.items()
-                if k not in ("maneuver", "target_hz", "mode", "engine_enabled", "refill_boost")
+                if k not in (
+                    "maneuver",
+                    "target_hz",
+                    "mode",
+                    "engine_enabled",
+                    "refill_boost",
+                    "kbm_focus_gate",
+                    "kbm_require_rl_focus",
+                )
             }
-            if engine_patch:
-                self.engine.update_config(engine_patch)
+        if engine_patch:
+            self.engine.update_config(engine_patch)
         return self.get_state_snapshot()
 
     def get_state_snapshot(self) -> dict:
@@ -327,6 +437,11 @@ class LabSupervisor:
         stats = self.engine.stats_snapshot()
         last = stats.get("last") or {}
         cur_speed = float(last.get("speed_uu", self.engine.config.reference_speed_uu))
+        broadcast = (
+            self.web_scope.status()
+            if self.web_scope is not None
+            else {"active_clients": 0, "cache_hits": 0, "snapshot_builds": 0, "max_sse_clients": self.rules.config.max_sse_clients}
+        )
         from . import __version__
 
         return {
@@ -341,12 +456,25 @@ class LabSupervisor:
             "config": self.engine.config.to_dict(),
             "lut": self.engine.lut.metadata(),
             "stats": stats,
+            "hardware": self.get_hardware_status(),
+            "rl_status": self.get_rl_status(),
             "log_watcher": self.log_watcher.status(),
             "tainput": self.tainput.status(),
             "replays": self.replay_pipeline.status(),
             "diagnostics": self.diagnostics.snapshot(60),
             "recorder": self.recorder.status(),
             "bridge": self.bridge.status(),
+            "data_layers": self.data_layers.status(),
+            "rules": self.rules.status(),
+            "ml_advisor": self.ml_advisor.snapshot(),
+            "algorithms": self.algorithms.status(),
+            "di_pipeline": {
+                "services": self.container.list_services(),
+                "hooks": self.hooks.status(),
+                "signal_injector": self.signal_injector.status(),
+            },
+            "bindings": self.bindings.status(),
+            "broadcast": broadcast,
             "web_url": web_url,
             "curve_points": self.engine.sample_curve_points(81, speed_uu=cur_speed),
             "python_executable": sys.executable,
@@ -370,6 +498,7 @@ class LabSupervisor:
         )
 
     def _poll_source(self, elapsed_s: float) -> RawSample:
+        self.kbm.focus_gate = self.rules.config.kbm_focus_gate
         if self.mode == "sim":
             return self.simulator.sample(elapsed_s)
 
@@ -381,15 +510,16 @@ class LabSupervisor:
             sample = self.kbm.poll()
             return sample if sample is not None else self._idle_sample()
 
-        # live / auto: ZERO fake sine-wave fallback!
+        # live / auto: ZERO fake sine-wave fallback and desk-drift threshold!
         pad = self.xinput.poll()
         kbm = self.kbm.poll()
         if pad is not None:
+            thresh = max(0.06, self.engine.config.deadzone)
             pad_active = (
-                abs(pad.steer) > 0.03
-                or abs(pad.pitch) > 0.03
-                or abs(pad.roll) > 0.03
-                or abs(pad.throttle) > 0.03
+                abs(pad.steer) > thresh
+                or abs(pad.pitch) > thresh
+                or abs(pad.roll) > thresh
+                or abs(pad.throttle) > thresh
                 or pad.boost
                 or pad.jump
                 or pad.brake
@@ -404,77 +534,194 @@ class LabSupervisor:
         t0 = time.perf_counter()
         next_tick = t0
         while not self._stop_event.is_set():
-            with self._lock:
-                hz = self._target_hz
-                enabled = self._engine_enabled
-            if not enabled:
-                self._stop_event.wait(0.05)
-                next_tick = time.perf_counter()
-                continue
-            period = 1.0 / float(hz)
-            now = time.perf_counter()
-            elapsed = now - t0
-            sample = self._poll_source(elapsed)
-            tel = self.engine.step(
-                raw_steer=sample.steer,
-                raw_pitch=sample.pitch,
-                raw_roll=sample.roll,
-                speed_uu=sample.speed_uu,
-                source_name=sample.source_name,
-                map_name=self.log_watcher.map_name,
-                throttle=sample.throttle,
-                boost=sample.boost,
-                brake=sample.brake,
-                jump=sample.jump,
-                dodge=sample.dodge,
-                airborne=sample.airborne,
-                integrate_speed=sample.speed_is_integrated,
-            )
-            tel_dict = tel.to_dict()
-            new_events = self.diagnostics.analyze_tick(
-                tel_dict,
-                raw_throttle=sample.throttle,
-                raw_boost=sample.boost,
-                raw_brake=sample.brake,
-                raw_jump=sample.jump,
-                raw_dodge=sample.dodge,
-                deadzone=self.engine.config.deadzone,
-                target_hz=hz,
-            )
-            self.recorder.record_tick(
-                tel_dict,
-                {
-                    "throttle": sample.throttle,
-                    "boost": sample.boost,
-                    "brake": sample.brake,
-                    "jump": sample.jump,
-                    "dodge": sample.dodge,
-                },
-                new_events,
-            )
-            self.logger.record(tel_dict)
-            self.bridge.publish(self._build_bridge_payload("TICK", tel_dict))
+            try:
+                now_mono = time.monotonic()
+                self._last_engine_heartbeat = now_mono
+                self.rules.record_heartbeat("rl-delta-engine", now_mono)
 
-            next_tick += period
-            remaining = next_tick - time.perf_counter()
-            if remaining > 0.002:
-                time.sleep(remaining - 0.001)
-            while time.perf_counter() < next_tick and not self._stop_event.is_set():
-                pass
-            if remaining < -period:
+                with self._lock:
+                    hz = self._target_hz
+                    enabled = self._engine_enabled
+                    cur_mode = self.mode
+                    cur_maneuver = self.simulator.preset
+                if not enabled:
+                    self._stop_event.wait(0.05)
+                    next_tick = time.perf_counter()
+                    continue
+
+                tick_start_ns = time.perf_counter_ns()
+                period = 1.0 / float(hz)
+                now = time.perf_counter()
+                elapsed = now - t0
+                sample = self._poll_source(elapsed)
+
+                # Ingress median-3 spike filter
+                if self.rules.config.ingress_spike_filter:
+                    fs, fp, fr = self.algorithms.ingress.filter_axes(
+                        sample.steer,
+                        sample.pitch,
+                        sample.roll,
+                        enabled=True,
+                    )
+                    if fs != sample.steer or fp != sample.pitch or fr != sample.roll:
+                        sample = RawSample(
+                            steer=fs,
+                            pitch=fp,
+                            roll=fr,
+                            speed_uu=sample.speed_uu,
+                            source_name=sample.source_name,
+                            throttle=sample.throttle,
+                            boost=sample.boost,
+                            brake=sample.brake,
+                            jump=sample.jump,
+                            dodge=sample.dodge,
+                            airborne=sample.airborne,
+                            speed_is_integrated=sample.speed_is_integrated,
+                        )
+
+                # Strictly SIM-ONLY internal signal injector
+                if cur_mode == "sim":
+                    sample = self.signal_injector.apply(sample, elapsed, mode=cur_mode)
+                    if self.engine._rl_physics.state.boost_amount <= 1.0:
+                        self.engine.refill_boost()
+
+                sample = self.hooks.run_before_step(sample)
+
+                cfg = self.engine.config
+                tel = self.engine.step(
+                    raw_steer=sample.steer,
+                    raw_pitch=sample.pitch,
+                    raw_roll=sample.roll,
+                    speed_uu=sample.speed_uu,
+                    source_name=sample.source_name,
+                    map_name=self.log_watcher.map_name,
+                    throttle=sample.throttle,
+                    boost=sample.boost,
+                    brake=sample.brake,
+                    jump=sample.jump,
+                    dodge=sample.dodge,
+                    airborne=sample.airborne,
+                    integrate_speed=sample.speed_is_integrated,
+                )
+                tel_dict = tel.to_dict()
+                new_events = self.diagnostics.analyze_tick(
+                    tel_dict,
+                    raw_throttle=sample.throttle,
+                    raw_boost=sample.boost,
+                    raw_brake=sample.brake,
+                    raw_jump=sample.jump,
+                    raw_dodge=sample.dodge,
+                    deadzone=cfg.deadzone,
+                    target_hz=hz,
+                )
+                self.hooks.run_after_step(tel_dict, new_events)
+
+                if self.recorder.recording:
+                    self.recorder.record_tick(
+                        tel_dict,
+                        {
+                            "throttle": sample.throttle,
+                            "boost": sample.boost,
+                            "brake": sample.brake,
+                            "jump": sample.jump,
+                            "dodge": sample.dodge,
+                        },
+                        new_events,
+                    )
+
+                self.logger.record(tel_dict)
+                self.data_layers.ingest_tick(
+                    tel_dict,
+                    new_events,
+                    mode=cur_mode,
+                    curve_family=cfg.family,
+                    maneuver=cur_maneuver,
+                    target_hz=hz,
+                )
+                self.ml_advisor.observe_tick(
+                    tel_dict,
+                    deadzone=cfg.deadzone,
+                    current_k=cfg.exp_k,
+                    current_kv=cfg.speed_coupling,
+                    active_maneuver=(cur_maneuver if cur_mode == "sim" else ""),
+                )
+                self.algorithms.jitter_buffer.push_dt_ms(tel.dt_ms)
+
+                if self.bridge.should_publish():
+                    if self.algorithms.egress_udp.allow():
+                        self.bridge.publish(self._build_bridge_payload("TICK", tel_dict))
+
+                cost_ms = (time.perf_counter_ns() - tick_start_ns) * 1e-6
+                self.rules.record_tick_cost(cost_ms)
+
+                next_tick += period
+                remaining = next_tick - time.perf_counter()
+                if self.rules.config.low_latency_game_mode:
+                    # Anti-ping-spike pacing: zero busy-spin CPU burn during live Rocket League
+                    if remaining > 0.0015:
+                        time.sleep(remaining - 0.0005)
+                    elif remaining > 0.0:
+                        time.sleep(0)
+                else:
+                    if remaining > 0.002:
+                        time.sleep(remaining - 0.001)
+                    while time.perf_counter() < next_tick and not self._stop_event.is_set():
+                        pass
+                if remaining < -period:
+                    next_tick = time.perf_counter()
+            except Exception as exc:
+                self._engine_errors += 1
+                self._last_engine_error = str(exc)[:180]
+                self.rules.record_error("rl-delta-engine", str(exc))
+                now_err = time.monotonic()
+                if (now_err - self._last_err_diag_s) >= 2.0:
+                    self._last_err_diag_s = now_err
+                    self.diagnostics.add_system_event(
+                        "WARN",
+                        "ENGINE_RECOVER",
+                        f"Recovered engine loop error: {self._last_engine_error}",
+                    )
+                self._stop_event.wait(0.01)
                 next_tick = time.perf_counter()
 
     def _watcher_loop(self) -> None:
+        last_replay_scan_s = 0.0
+        last_db_flush_s = 0.0
         while not self._stop_event.is_set():
-            self.log_watcher.poll()
-            self._sync_tainput_once()
-            newly = self.replay_pipeline.scan_once()
-            if newly:
-                self.diagnostics.add_system_event(
-                    "SYS",
-                    "REPLAY_MOVED",
-                    f"Processed {len(newly)} replay(s) -> replays/archive + JSON/CSV",
-                )
+            try:
+                now = time.monotonic()
+                self._last_watcher_heartbeat = now
+                self.rules.record_heartbeat("rl-log-watcher", now)
+
+                self.log_watcher.poll()
+                self._sync_tainput_once()
+
+                # Throttle replay directory scans to 2.5s to prevent NTFS/Defender spikes
+                if (now - last_replay_scan_s) >= 2.5:
+                    last_replay_scan_s = now
+                    newly = self.replay_pipeline.scan_once()
+                    if newly:
+                        self.data_layers.record_replays(newly)
+                        self.diagnostics.add_system_event(
+                            "SYS",
+                            "REPLAY_MOVED",
+                            f"Processed {len(newly)} replay(s) -> replays/archive + JSON/CSV",
+                        )
+
+                # Sync L2 & broadcast stats and flush L3 SQLite WAL + L4 aggregates every 1.0s
+                if (now - last_db_flush_s) >= 1.0:
+                    last_db_flush_s = now
+                    self.data_layers.set_l2_stats(self.logger.jsonl_path, self.logger.written_count)
+                    if self.web_scope is not None:
+                        bs = self.web_scope.status()
+                        self.data_layers.set_broadcast_stats(
+                            bs["active_clients"],
+                            bs["cache_hits"],
+                            bs["snapshot_builds"],
+                        )
+                    self.data_layers.flush(write_gold_json=False)
+            except Exception as exc:
+                self.rules.record_error("rl-log-watcher", str(exc))
             self._stop_event.wait(0.5)
 
     def request_stop(self) -> None:
@@ -503,8 +750,18 @@ class LabSupervisor:
                 set_recording=self.set_recording,
                 launch_luajit_console=self.launch_luajit_console,
                 clear_diagnostics=self.clear_diagnostics,
+                get_data_layers=self.data_layers.status,
+                get_rules=self.get_rules,
+                update_rules=self.update_rules,
+                get_ml_advisor=self.ml_advisor.snapshot,
+                get_rl_status=self.get_rl_status,
+                get_algorithms=self.algorithms.status,
+                get_bindings=self.get_bindings,
+                update_bindings=self.update_bindings,
+                configure_injection=self.configure_signal_injection,
                 host="127.0.0.1",
                 port=port,
+                max_sse_clients=self.rules.config.max_sse_clients,
             )
             self._web_url = self.web_scope.start()
             if self._on_web_started is not None:
@@ -552,7 +809,9 @@ class LabSupervisor:
                 self._engine_thread.join(timeout=2.0)
             if self._watcher_thread is not None:
                 self._watcher_thread.join(timeout=1.5)
+            broadcast_final = {"active_clients": 0, "cache_hits": 0, "snapshot_builds": 0}
             if self.web_scope is not None:
+                broadcast_final = self.web_scope.status()
                 self.web_scope.stop()
                 self.web_scope = None
             if prev_sigint is not None:
@@ -566,6 +825,14 @@ class LabSupervisor:
             self.bridge.publish(self._build_bridge_payload("SHUTDOWN"), force=True)
             bridge_status = self.bridge.status()
             self.bridge.close()
+
+            self.data_layers.set_l2_stats(self.logger.jsonl_path, self.logger.written_count)
+            self.data_layers.set_broadcast_stats(
+                broadcast_final.get("active_clients", 0),
+                broadcast_final.get("cache_hits", 0),
+                broadcast_final.get("snapshot_builds", 0),
+            )
+            data_layers_status = self.data_layers.close()
 
             elapsed_total = time.monotonic() - self._start_time_s
             summary = {
@@ -584,8 +851,22 @@ class LabSupervisor:
                 "diagnostics": self.diagnostics.snapshot(60),
                 "recorder": self.recorder.status(),
                 "stats": self.engine.stats_snapshot(),
+                "hardware": self.get_hardware_status(),
+                "rl_status": self.get_rl_status(),
                 "log_watcher": self.log_watcher.status(),
                 "bridge": bridge_status,
+                "data_layers": data_layers_status,
+                "rules": self.rules.status(),
+                "ml_advisor": self.ml_advisor.snapshot(),
+                "algorithms": self.algorithms.status(),
+                "di_pipeline": {
+                    "services": self.container.list_services(),
+                    "hooks": self.hooks.status(),
+                    "signal_injector": self.signal_injector.status(),
+                },
+                "bindings": self.bindings.status(),
+                "broadcast": broadcast_final,
+                "engine_errors": self._engine_errors,
                 "python_executable": sys.executable,
                 "python_prefix": sys.prefix,
             }

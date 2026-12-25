@@ -1025,5 +1025,283 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
         self.assertIn("LUA_CONSOLE_SELF_TEST_OK", mon.stdout)
 
 
+class TestV221ArchitectureAndFixes(unittest.TestCase):
+    def test_v221_hotpath_jitter_axes3d_and_config_keys(self) -> None:
+        from rl_curve_lab.curves import evaluate_axes_3d
+
+        for fam in VALID_CURVE_FAMILIES:
+            cfg = CurveConfig(family=fam, deadzone=0.05, exponent=1.35, exp_k=2.5, speed_coupling=2.5)
+            d = cfg.to_dict()
+            self.assertFalse(any(k.startswith("_") for k in d.keys()), f"Private cache leaked in {fam}")
+            self.assertEqual(len(d), 17)
+            cx2, cy2 = evaluate_stick_2d(0.42, -0.71, cfg, speed_uu=1500.0)
+            cz1 = evaluate_curve_1d(0.31, cfg, speed_uu=1500.0)
+            cx3, cy3, cz3, _ = evaluate_axes_3d(0.42, -0.71, 0.31, cfg, speed_uu=1500.0)
+            self.assertAlmostEqual(cx2, cx3, places=12)
+            self.assertAlmostEqual(cy2, cy3, places=12)
+            self.assertAlmostEqual(cz1, cz3, places=12)
+
+        # Verify O(1) shifted jitter tracker matches reference std over 600 ticks
+        eng = DeltaCurveEngine(CurveConfig(family="speed_exp"), tau_s=0.012)
+        dts = [0.003 + 0.001 * math.sin(i * 0.27) for i in range(600)]
+        last_tel = None
+        for dt in dts:
+            last_tel = eng.step(0.4, 0.5, 0.1, 1400.0, dt_override_s=dt)
+        assert last_tel is not None
+        win = dts[-256:]
+        avg = sum(win) / len(win)
+        ref_jit_us = math.sqrt(sum((x - avg) ** 2 for x in win) / len(win)) * 1_000_000.0
+        self.assertLess(abs(last_tel.jitter_us - ref_jit_us), 1e-3)
+        self.assertGreater(last_tel.ema_alpha, 0.0)
+        self.assertLess(last_tel.ema_alpha, 1.0)
+
+    def test_v221_all_five_maneuvers_visible_and_speedflip_cone_hits(self) -> None:
+        from rl_curve_lab.ml_advisor import PassiveMLAdvisor
+        from rl_curve_lab.sources import MANEUVER_PRESETS, ManeuverSimulator
+
+        cfg = CurveConfig(family="speed_exp", deadzone=0.05, exp_k=2.5, speed_coupling=2.5)
+        ml = PassiveMLAdvisor()
+        for preset in MANEUVER_PRESETS:
+            sim = ManeuverSimulator(preset=preset)
+            eng = DeltaCurveEngine(config=cfg, tau_s=0.0)
+            max_mag = 0.0
+            cone_hits = 0
+            for i in range(480):
+                s = sim.sample(i / 240.0)
+                tel = eng.step(
+                    raw_steer=s.steer,
+                    raw_pitch=s.pitch,
+                    raw_roll=s.roll,
+                    speed_uu=s.speed_uu,
+                    dt_override_s=1.0 / 240.0,
+                    source_name=s.source_name,
+                    throttle=s.throttle,
+                    boost=s.boost,
+                    brake=s.brake,
+                    jump=s.jump,
+                    dodge=s.dodge,
+                    airborne=s.airborne,
+                    integrate_speed=False,
+                )
+                mag = math.hypot(tel.smooth_steer, tel.smooth_pitch)
+                if mag > max_mag:
+                    max_mag = mag
+                if tel.speedflip_in_cone:
+                    cone_hits += 1
+                ml.observe_tick(tel.to_dict(), deadzone=0.05, current_k=2.5, current_kv=2.5, active_maneuver=preset)
+            self.assertGreaterEqual(max_mag, 0.25, f"{preset} crushed under default speed_exp (max_mag={max_mag})")
+            if preset == "speedflip":
+                self.assertGreaterEqual(cone_hits, 1, "speedflip failed to hit 30-42 deg cone under default speed_exp")
+
+        # Verify mapping block detection + arena zone mapping + skill verification matrix
+        ml.observe_tick({"raw_steer": 0.03, "raw_pitch": 0.0, "smooth_steer": 0.0, "smooth_pitch": 0.0, "pos_x_uu": 4000.0, "pos_y_uu": 0.0, "rl_pos_z": 100.0})
+        ml.observe_tick({"raw_steer": 0.25, "raw_pitch": 0.0, "smooth_steer": 0.04, "smooth_pitch": 0.0, "pos_x_uu": 0.0, "pos_y_uu": 5000.0, "rl_pos_z": 100.0})
+        snap = ml.snapshot()
+        self.assertEqual(snap["skill_verification"]["verified_count"], 5)
+        self.assertGreaterEqual(snap["mapping_blocks"]["counts"]["deadzone_block"], 1)
+        self.assertGreaterEqual(snap["mapping_blocks"]["counts"]["curve_crush_block"], 1)
+        self.assertEqual(snap["arena_zone"]["current"], "GOAL_BOX")
+        self.assertGreaterEqual(snap["arena_zone"]["counts"]["SIDE_WALL_BLOCK"], 1)
+
+    def test_v221_kbm_focus_gate_and_rl_server_status(self) -> None:
+        from rl_curve_lab.sources import TAInputKbmReader
+
+        focused_flag = {"on": False}
+        kbm = TAInputKbmReader(
+            focus_gate=True,
+            focus_checker=lambda: (focused_flag["on"], "Rocket League (64-bit, DX11, Cooked)" if focused_flag["on"] else "Chrome"),
+        )
+        # Force available on headless Linux for focus-gate contract test
+        kbm._available = True
+        kbm._user32 = type("_MockU32", (), {"GetAsyncKeyState": staticmethod(lambda _vk: 0x8000)})()
+        self.assertIsNone(kbm.poll())  # Unfocused -> zero fake clicks/boost
+        self.assertFalse(kbm.status()["rl_focused"])
+
+        focused_flag["on"] = True
+        kbm._last_focus_check_s = 0.0
+        sample = kbm.poll()
+        self.assertIsNotNone(sample)
+        assert sample is not None
+        self.assertTrue(sample.boost)
+        self.assertTrue(kbm.status()["rl_focused"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_file = Path(tmp) / "Launch.log"
+            log_file.write_text(
+                "ServerName=EU-12345 Region=EU Browse: 185.12.34.56:7777\nLoadMap: DFHStadium_P\n",
+                encoding="utf-8",
+            )
+            watcher = LaunchLogWatcher(log_path=log_file)
+            watcher.poll()
+            rl = watcher.rl_status()
+            self.assertTrue(rl["running_hint"])
+            self.assertEqual(rl["map_name"], "DFHStadium_P")
+            self.assertEqual(rl["match_state"], "IN_MATCH")
+            self.assertEqual(rl["server_region"], "EU")
+            self.assertEqual(rl["server_name"], "EU-12345")
+            self.assertEqual(rl["server_endpoint"], "185.12.34.56:7777")
+
+    def test_v221_four_layer_db_trunk_bridges_and_moving_point_logs(self) -> None:
+        import sqlite3
+        from rl_curve_lab.data_layers import DataLayerManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dl = DataLayerManager(logs_dir=Path(tmp) / "logs", exports_dir=Path(tmp) / "exports", sample_stride=1)
+            # Lazy open: SQLite file must not exist before flush()
+            self.assertFalse(dl.l3_bridge.db_path.exists())
+            eng = DeltaCurveEngine(CurveConfig(family="speed_exp"), tau_s=0.015)
+            for i in range(8):
+                tel = eng.step(0.5, 0.6, 0.1, 1500.0, dt_override_s=0.004)
+                dl.ingest_tick(tel.to_dict(), [], mode="sim", curve_family="speed_exp", maneuver="speedflip", target_hz=240)
+            st = dl.flush(write_gold_json=True)
+            self.assertTrue(st["trunk_bridge"]["healthy"])
+            self.assertEqual(st["trunk_bridge"]["connected_sub_bridges"], 4)
+            self.assertEqual(st["l1_hot_ram"]["depth"], 8)
+            self.assertEqual(st["l3_sqlite_wal"]["rows_samples"], 8)
+            self.assertTrue((Path(tmp) / "exports" / "l4_analytics_latest.json").is_file())
+            dl.close()
+
+            conn = sqlite3.connect(str(dl.l3_bridge.db_path))
+            try:
+                cols = {row[1] for row in conn.execute("PRAGMA table_info(telemetry_samples)").fetchall()}
+                for req_col in ("ema_alpha", "point_pull_delta", "effective_exp_k", "curvature_inv_uu"):
+                    self.assertIn(req_col, cols)
+                row_cnt = conn.execute("SELECT COUNT(*) FROM telemetry_samples").fetchone()[0]
+                self.assertEqual(row_cnt, 8)
+            finally:
+                conn.close()
+
+    def test_v221_rules_stream_algorithms_di_and_sim_only_injector(self) -> None:
+        from rl_curve_lab.di_pipeline import (
+            QuadBindingProfile,
+            ServiceContainer,
+            SyntheticSignalInjector,
+            TelemetryHookPipeline,
+        )
+        from rl_curve_lab.runtime_rules import RuntimeRulesEngine
+        from rl_curve_lab.sources import RawSample
+        from rl_curve_lab.stream_algorithms import InterfacePacingSuite
+
+        rules = RuntimeRulesEngine()
+        audit = rules.audit_environment(host="127.0.0.1", udp_host="127.0.0.1")
+        self.assertTrue(audit["compliant"])
+        # passive_only cannot be turned off
+        st = rules.update_rules({"passive_only": False, "max_sse_clients": 4})
+        self.assertTrue(st["rules"]["passive_only"])
+        self.assertEqual(st["policy_rejections"], 1)
+        self.assertEqual(st["rules"]["max_sse_clients"], 4)
+
+        algos = InterfacePacingSuite()
+        algos.ingress.filter_axes(0.1, 0.0, 0.0, enabled=True)
+        algos.ingress.filter_axes(0.95, 0.0, 0.0, enabled=True)
+        out_s, _, _ = algos.ingress.filter_axes(0.1, 0.0, 0.0, enabled=True)
+        self.assertAlmostEqual(out_s, 0.1)
+        for _ in range(10):
+            algos.jitter_buffer.push_dt_ms(4.16)
+        self.assertEqual(algos.stability_grade(), "STABLE")
+
+        sc = ServiceContainer()
+        sc.register("rules", rules)
+        self.assertIs(sc.resolve("rules"), rules)
+
+        hooks = TelemetryHookPipeline()
+        hooks.register_before_step("tag", lambda smp: smp)
+        hooks.register_after_step("noop", lambda _td, _ev: None)
+        inj = SyntheticSignalInjector()
+        inj.configure("jitter_pulse", amplitude=0.5, duration_s=5.0)
+        base_s = RawSample(0.0, 0.0, 0.0, 1000.0, "live:test")
+        # Strictly untouched in live mode
+        self.assertEqual(inj.apply(base_s, 0.1, mode="live").steer, 0.0)
+        # Active in sim mode
+        self.assertNotEqual(inj.apply(base_s, 0.1, mode="sim").steer, 0.0)
+
+        qb = QuadBindingProfile()
+        qb.set_slot("jump_btn", "double_tap", "fast_aerial_check")
+        b_st = qb.status()
+        self.assertTrue(b_st["passive_read_only"])
+        self.assertEqual(len(b_st["slots_per_button"]), 4)
+        self.assertEqual(b_st["bindings"]["jump_btn"]["double_tap"], "fast_aerial_check")
+
+    def test_v221_logger_rotation_resilience_bridge_gating_and_web_shared_cache(self) -> None:
+        from unittest.mock import patch
+        from urllib import error as urlerror
+        from rl_curve_lab.telemetry import TelemetryRingLogger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Rotation resilience under simulated Windows WinError 32 / PermissionError
+            lg = TelemetryRingLogger(log_dir=tmp, max_bytes=1024, flush_every=1)
+            with patch.object(Path, "replace", side_effect=PermissionError("WinError 32 mock")):
+                for i in range(40):
+                    lg.record({"tick_index": i, "pad": "x" * 60})
+            self.assertGreaterEqual(lg.rotation_recoveries, 1)
+            self.assertFalse(lg._fh.closed)
+            lg.close()
+
+            # 2. TelemetryBridge disk gating (2 Hz vs force=True)
+            br = TelemetryBridge(state_path=Path(tmp) / "br.json", udp_port=0, min_interval_s=0.0, file_interval_s=10.0)
+            self.assertTrue(br.publish({"event": "T1"}))
+            self.assertTrue(br.publish({"event": "T2"}))
+            self.assertEqual(br.status()["state_writes"], 1)
+            self.assertTrue(br.publish({"event": "FORCE"}, force=True))
+            self.assertEqual(br.status()["state_writes"], 2)
+            br.close()
+
+            # 3. WebScopeServer shared cache, max_sse_clients 429, port auto-fallback & new routes
+            sup = LabSupervisor(root_dir=tmp, mode="sim", enable_tui=False, enable_web=False, udp_port=0)
+            blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            blocker.bind(("127.0.0.1", 0))
+            blocker.listen(1)
+            busy_port = blocker.getsockname()[1]
+
+            server = WebScopeServer(
+                get_state=sup.get_state_snapshot,
+                apply_config=sup.apply_config,
+                export_lut=sup.export_current_lut,
+                get_data_layers=sup.data_layers.status,
+                get_rules=sup.get_rules,
+                update_rules=sup.update_rules,
+                get_ml_advisor=sup.ml_advisor.snapshot,
+                get_rl_status=sup.get_rl_status,
+                get_algorithms=sup.algorithms.status,
+                get_bindings=sup.get_bindings,
+                update_bindings=sup.update_bindings,
+                configure_injection=sup.configure_signal_injection,
+                host="127.0.0.1",
+                port=busy_port,
+                max_sse_clients=1,
+            )
+            url = server.start()
+            try:
+                self.assertGreater(server.port, busy_port)
+                for ep in ("/api/data-layers", "/api/rules", "/api/ml-advisor", "/api/rl-status", "/api/algorithms", "/api/bindings"):
+                    data = json.loads(request.urlopen(f"{url}{ep}", timeout=3).read().decode("utf-8"))
+                    self.assertIsInstance(data, dict)
+
+                # Shared SSE cache hit check
+                f1 = server._get_shared_sse_frame()
+                f2 = server._get_shared_sse_frame()
+                self.assertEqual(f1, f2)
+                self.assertGreaterEqual(server.status()["cache_hits"], 1)
+
+                # Enforce max_sse_clients = 1 -> second client receives HTTP 429
+                with request.urlopen(f"{url}/api/stream", timeout=3) as resp1:
+                    first_line = resp1.readline().decode("utf-8")
+                    self.assertTrue(first_line.startswith("data: "))
+                    with self.assertRaises(urlerror.HTTPError) as ctx:
+                        request.urlopen(f"{url}/api/stream", timeout=3)
+                    self.assertEqual(ctx.exception.code, 429)
+            finally:
+                server.stop()
+                blocker.close()
+                sup.bridge.close()
+                sup.logger.close()
+
+            # 4. DX HUD overlay safety & visual modes tokens
+            cs_txt = (ROOT_DIR / "windows_dx_hud" / "RLDeltaDxHud.cs").read_text(encoding="ascii")
+            for tok in ("WS_EX_NOACTIVATE", "WS_EX_TOOLWINDOW", "STYLE: THERMAL", "STYLE: X-RAY", "DefaultConnectionLimit = 32"):
+                self.assertIn(tok, cs_txt)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
--- Standalone LuaJIT / Lua 5.4 Mistake & Scoped RL Action Console (v2.2.0).
+-- Standalone LuaJIT / Lua 5.4 Mistake & Scoped RL Action Console (v2.2.1).
 -- Zero PowerShell, zero FFI, zero OS hooks, zero arbitrary keystroke logging.
 -- Usage:
 --   luajit lua/rl_console_monitor.lua --live [telemetry_jsonl]

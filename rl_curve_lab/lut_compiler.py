@@ -14,7 +14,7 @@ from .curves import CurveConfig, clamp, evaluate_curve_1d
 LUT_SIZE = 4096
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompiledLUT:
     """Compiled uniform lookup table spanning input domain [-1.0, +1.0]."""
 
@@ -43,15 +43,17 @@ def sample_lut(values: Sequence[float], x: float) -> float:
         return 0.0
     if n == 1:
         return float(values[0])
-    xc = clamp(float(x), -1.0, 1.0)
-    pos = ((xc + 1.0) * 0.5) * (n - 1)
+    if x <= -1.0:
+        return float(values[0])
+    if x >= 1.0:
+        return float(values[-1])
+    pos = ((x + 1.0) * 0.5) * (n - 1)
     idx = int(pos)
     if idx >= n - 1:
         return float(values[-1])
     frac = pos - idx
     v0 = float(values[idx])
-    v1 = float(values[idx + 1])
-    return v0 + frac * (v1 - v0)
+    return v0 + frac * (float(values[idx + 1]) - v0)
 
 
 def compile_lut(cfg: CurveConfig, size: int = LUT_SIZE) -> CompiledLUT:

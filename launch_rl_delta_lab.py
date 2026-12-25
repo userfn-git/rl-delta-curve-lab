@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI launcher for RL Delta-Curve Lab v2.2.0 (DirectX GPU Cockpit, Mistake Console, LuaJIT Monitor, TAInput.ini sync & Replay pipeline)."""
+"""Unified CLI launcher for RL Delta-Curve Lab v2.2.1 (DirectX GPU Cockpit, Mistake Console, LuaJIT Monitor, TAInput.ini sync & Replay pipeline)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from rl_curve_lab.tainput_sync import load_pro_profile_json
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="RL Delta-Curve Lab v2.2.0: Telemetry Cockpit, Mistake Console, LuaJIT Monitor, RL physics & DirectX GPU HUD"
+        description="RL Delta-Curve Lab v2.2.1: Telemetry Cockpit, Mistake Console, LuaJIT Monitor, RL physics & DirectX GPU HUD"
     )
     p.add_argument("--mode", choices=VALID_MODES, default="live")
     p.add_argument("--maneuver", choices=MANEUVER_PRESETS, default="speedflip")
@@ -170,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(
                 {
                     "status": "ok",
-                    "version": "2.2.0",
+                    "version": "2.2.1",
                     "mode": summary["mode"],
                     "isolated_prefix": summary["python_prefix"],
                     "runtime_s": summary["runtime_s"],

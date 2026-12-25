@@ -1,4 +1,4 @@
-# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab v2.2.0 (Windows 10/11)
+# Zero-Admin Isolated Bootstrapper for RL Delta-Curve Lab v2.2.1 (Windows 10/11)
 # DirectX GPU HUD, exponential/RL physics, read-only TAInput.ini sync, auto replay mover/JSON/CSV.
 # Pure 7-bit ASCII for maximum Windows PowerShell 5.1 compatibility on any locale.
 
@@ -33,7 +33,7 @@ $ErrorActionPreference = "Continue"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location -LiteralPath $ProjectRoot
 
-Write-Host "=== RL Delta-Curve Lab v2.2.0 - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
+Write-Host "=== RL Delta-Curve Lab v2.2.1 - Zero-Admin Isolated Bootstrapper ===" -ForegroundColor Cyan
 Write-Host "Project Root: $ProjectRoot" -ForegroundColor DarkGray
 
 # 1. Locate Python 3.10+ without requiring Administrator rights
@@ -65,10 +65,19 @@ if (-not $PythonCmd) {
     exit 1
 }
 
-# 2. Create isolated virtual environment (.venv) inside the project folder
+# 2. Create or health-check isolated virtual environment (.venv) inside the project folder
 $VenvDir = Join-Path $ProjectRoot ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
-if (-not (Test-Path -LiteralPath $VenvPy)) {
+$NeedCreateVenv = -not (Test-Path -LiteralPath $VenvPy)
+if (-not $NeedCreateVenv) {
+    & $VenvPy -c "import sys, sqlite3; assert sys.version_info >= (3, 10)" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[WARN] Existing .venv failed health check; rebuilding cleanly..." -ForegroundColor Yellow
+        Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+        $NeedCreateVenv = $true
+    }
+}
+if ($NeedCreateVenv) {
     Write-Host "[1/4] Creating isolated virtual environment (.venv)..." -ForegroundColor Green
     & $PythonCmd @PythonArgs -m venv --without-pip $VenvDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $VenvPy)) {
@@ -80,7 +89,7 @@ if (-not (Test-Path -LiteralPath $VenvPy)) {
         exit 1
     }
 } else {
-    Write-Host "[1/4] Reusing existing isolated .venv." -ForegroundColor Green
+    Write-Host "[1/4] Reusing healthy isolated .venv." -ForegroundColor Green
 }
 
 $PrefixCheck = (& $VenvPy -c "import sys; print(sys.prefix)" | Out-String).Trim()
@@ -144,7 +153,7 @@ if ($NoWeb -and $EffectiveUi -eq "none") { $LaunchArgs += "--no-web" }
 if ($NoTui) { $LaunchArgs += "--no-tui" }
 if ($OpenBrowser -and ($EffectiveUi -eq "web" -or $EffectiveUi -eq "both")) { $LaunchArgs += "--open-browser" }
 
-Write-Host "[4/4] Starting RL Delta-Curve Lab v2.2.0 (UI=$EffectiveUi, Mode=$Mode, Curve=$Curve, Replays=$ReplayAction)..." -ForegroundColor Green
+Write-Host "[4/4] Starting RL Delta-Curve Lab v2.2.1 (UI=$EffectiveUi, Mode=$Mode, Curve=$Curve, Replays=$ReplayAction)..." -ForegroundColor Green
 Write-Host "      Control plane: http://127.0.0.1:$Port (out-of-process, ZERO DLL injection, ZERO Admin)" -ForegroundColor DarkGray
 
 & $VenvPy @LaunchArgs

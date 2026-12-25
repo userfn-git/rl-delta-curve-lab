@@ -1,122 +1,205 @@
 # RL Delta-Curve Lab
 
-> **Isolated, zero-Admin Rocket League Telemetry Cockpit, Live Mistake & Scoped Action Console, standalone pure LuaJIT/Lua 5.4 monitor, canonical RL physics, read-only `TAInput.ini` sync, auto `.replay` mover/exporter, and native Windows DirectX GPU Cockpit (`v2.2.0`).**
+> **Isolated, zero-Admin, 100% passive Rocket League response-curve, 4096-LUT, delta-time (`dt`) kinematic engine, 1-Trunk/4-Bridge/4-Local-Layer telemetry database, passive ML verifier, standalone LuaJIT/Lua 5.4 monitor, Console-First Web Scope, and native Windows DirectX GPU Cockpit (`v2.2.1`).**
 
-![Version: v2.2.0](https://img.shields.io/badge/Version-v2.2.0-00e5ff)
+![Version: v2.2.1](https://img.shields.io/badge/Version-v2.2.1-00e5ff)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Lua 5.1 / LuaJIT / 5.4](https://img.shields.io/badge/Lua-5.1%20%7C%20LuaJIT%20%7C%205.4-2C2D72?logo=lua&logoColor=white)
+![Dependencies: stdlib only](https://img.shields.io/badge/Dependencies-stdlib%20only-22c55e)
 ![Windows: DirectX GPU Cockpit](https://img.shields.io/badge/Windows-DirectX%20GPU%20Cockpit-0078D6?logo=windows&logoColor=white)
 ![Telemetry: Passive Read-Only](https://img.shields.io/badge/Telemetry-Passive%20Read--Only-0ea5e9)
 ![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b)
 
 ---
 
-## What's New in `v2.2.0`
+## Overview & Key Highlights
 
-- **Motorsport Night-Carbon Telemetry Cockpit (DirectX GPU HUD & Web Scope):**
-  - Frameless transparent glass DirectX window (`WindowStyle.None`, `AllowsTransparency`, draggable titlebar, `OPACITY` slider, `TOP`, `CLICK`, `CONSOLE`, and `COMPACT HUD` strip).
-  - 1-click glowing pill selectors for Input Source (`LIVE`, `XINPUT`, `KBM`, `SIM`), Scenarios, and all 7 response equations.
-  - Dual ghost `speed_exp` envelope (`v=0` violet vs `v=2300` amber + live cyan curve), 240° radial Speed + inner Boost Tank tachometer, 2D Speedflip `30°–42°` polar cone radar, 3D Air `ω/5.5 rad/s` meters, and full-width fixed-scale (`0..12 ms`, `-25..+25 1/s`) oscilloscope.
-- **Built-In `TELEMETRY & MISTAKE CONSOLE` + Scoped RL Action Recorder (`rl_curve_lab/diagnostics.py`):**
-  - Real-time execution mistake detector (`SUPERSONIC_BOOST_WASTE`, `FRICTION_BLEED`, `SPEEDFLIP_CONE_MISS`, `DEADZONE_CHATTER`, `JITTER_SPIKE`, `OMEGA_SATURATION`) plus positive feedback (`SPEEDFLIP_CONE_HIT`, `FLIP_CANCEL_OK`) with concrete fix hints.
-  - **`REC ACTIONS`** & **`LUAJIT CONSOLE`** buttons placed directly after **`REFILL BOOST TANK`** in both DirectX and Web UIs.
-  - Captures **only** scoped Rocket League vehicle telemetry/actions (`steer`, `pitch`, `roll`, `throttle`, `boost`, `brake`, `jump`, `dodge` — never OS text keystrokes) to `logs/sessions/rl_session_*.jsonl`, `.csv`, and `exports/latest_session_luajit.lua`.
-  - Safe local command bar (`help`, `mistakes`, `rec start|stop`, `luajit`, `mode`, `curve`, `dz`, `k`, `kv`, `tau`, `engine`, `export`, `scan`, `refill`, `status`, `clear`) routed exclusively over localhost `127.0.0.1` HTTP APIs (zero shell execution, zero `Process.Start` in `RLDeltaDxHud.cs`).
-- **Standalone Pure LuaJIT / Lua 5.4 Diagnostic Console (`lua/rl_diagnostics.lua`, `lua/rl_console_monitor.lua`):**
-  - Fast out-of-process ANSI console without PowerShell: `--live` (tails `logs/delta_telemetry.jsonl`), `--analyze [path]` (prints mistake breakdown & tuning fixes), and `--self-test`.
-  - Multi-language 4096-LUT exports continue to write `curve_lut_4096.json`, `curve_lut_4096.hpp` (C++), `curve_lut_4096.rs` (Rust), `curve_lut_4096.lua` (Lua), and `TAInput_sync_snippet.ini`.
+**RL Delta-Curve Lab** gives you a self-contained, reproducible lab to analyze, compare, visualize, verify, and compile controller response curves and delta-time (`dt`) kinematics tailored to Rocket League — **without modifying the game, injecting DLLs/input, or requiring Administrator privileges**.
+
+- **3.08× Faster Hot-Path Engine (`v2.2.1`):** Recovers and beats the `v1.2.0` baseline (`10.8–12.3 µs/tick` baseline, `34.8 µs/tick` full `speed_exp` + RL physics, `86.1 µs/tick` complete live pipeline including Diagnostics + ML Advisor + 4-Layer DB ingest) while preserving **bit-exact checksums** and **`dt`-invariance (`2.22e-16`)**.
+- **Zero External Dependencies:** Pure Python 3.10+ standard library (`ctypes`, `sqlite3`, `http.server`, `threading`, `hashlib`, `math`, `json`).
+- **4-Interface Shared Single-Snapshot Broadcast:**
+  - **DirectX GPU Cockpit (`RLDeltaDxHud.cs`):** Borderless-Fullscreen-safe overlay (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`), lock-free `Interlocked` SSE coalescing, pre-cached WPF brushes, Dual-Vector Polar Radar, and **3 visual telemetry styles (`CYBER`, `THERMAL` heatmap ramp, `X-RAY` wireframe)**.
+  - **Web Console-First (`?view=console`, default):** Ultra-lightweight command & status dashboard (zero `<canvas>` redraws when hidden) with 60 ms debounced sliders and continuous pill sync.
+  - **Web Charts Window (`?view=charts` / `?view=full`):** Dedicated pop-out curve, tachometer, dual-vector radar, air omega, and fixed-scale oscilloscope view.
+  - **LuaJIT / UDP Monitor (`127.0.0.1:9090`):** Pure portable Lua 5.1 / LuaJIT / 5.4 engine & ANSI console (`--live`, `--analyze`, `--self-test`).
+- **1 Main Trunk Bridge + 4 Isolated Sub-Bridges → 4 Local Layers (`data_layers.py`):**
+  - `MainTrunkBridge` dispatches every tick with strict 1-to-1 field parity (including moving-point trace: `ema_alpha`, `point_pull_delta`, `effective_exp_k`, `curvature_inv_uu`) into:
+    - **L1 (`L1RamBridge`):** Hot 512-sample RAM ring + shared broadcast cache metrics.
+    - **L2 (`L2JsonlBridge`):** Rotating raw JSONL stream (25 MB cap, `WinError 32`-resilient recovery).
+    - **L3 (`L3SqliteBridge`):** Normalized local SQLite WAL store (`logs/rl_telemetry_l3.sqlite3`, lazy-opened on `flush()`).
+    - **L4 (`L4AnalyticsBridge`):** Gold session aggregates + `exports/l4_analytics_latest.json`.
+- **Stability, Focus Gate & Anti-Ping-Spike Fixes (`v2.2.1`):**
+  - Eliminates the 1–2 minute Windows freeze (`WinError 32` rotation crash, `.NET DefaultConnectionLimit == 2`, per-frame brush leaks, un-coalesced `Dispatcher.BeginInvoke`).
+  - Eliminates mid-match CPU/Defender ping spikes (replaces busy-wait spin with clean low-latency `sleep`, throttles bridge disk writes to `2 Hz` vs `20 Hz` UDP, throttles replay scans to `2.5 s`).
+  - Focus-gates `TAInputKbmReader` to **Rocket League only** (`GetForegroundWindow` + `GetWindowTextW` — zero phantom HUD/browser clicks) and auto-scans XInput slots `0..3` with desk-drift threshold.
+  - Adds passive Rocket League server/region/endpoint status (`GET /api/rl-status` from `Launch.log`).
+- **All 5 Calibrated Skills + Passive ML Verifier & Block Detector (`ml_advisor.py`):**
+  - Calibrated `speedflip` (hits `30°–42°` cone under default `speed_exp`!), `supersonic_drift`, `micro_dribble`, `half_flip`, and `full_sweep` with Dual-Vector Polar Radar (`RAW` dashed + `CURVED` arrowhead + 16-pt trail).
+  - Real-time input-mapping block detection (`deadzone_block`, `axial_cross_block`, `curve_crush_block`, `saturation_block`), passive kinematic arena zone mapping (`MIDFIELD`, `SIDE_WALL_BLOCK`, `BACKBOARD_BLOCK`, `GOAL_BOX`, `CEILING_BLOCK`), and live 5-skill verification matrix.
+- **Strict Rules, Stream Algorithms & Safe Internal DI (`runtime_rules.py`, `stream_algorithms.py`, `di_pipeline.py`):**
+  - Enforced loopback-only `passive_only = True` rules + thread heartbeat watchdog + auto-recovery.
+  - Median-3 ingress spike filter, bounded circular EMA jitter buffer, per-interface pacing profiles, and token-bucket egress shapers.
+  - Internal `ServiceContainer`, exception-isolated `TelemetryHookPipeline`, **`sim`-only `SyntheticSignalInjector`** (no-op in `live`/`xinput`/`kbm`), and strictly passive 4-slot-per-button `QuadBindingProfile` schema (`tap`, `hold`, `double_tap`, `modifier_combo`).
 
 ---
 
-## Core Capabilities (`v2.0.0` – `v2.2.0`)
+## System Architecture
 
-- **Normalized Exponential & Speed-Coupled Curves (`exponential`, `speed_exp`):** Smooth `k -> 0` Taylor limit `(exp(k*a) - 1) / (exp(k) - 1)` plus live speed coupling `k_eff(v) = clamp(k_base + k_speed * (v / 2300), -8, 8)`.
-- **Full Canonical Rocket League Physics (`rl_curve_lab/rl_physics.py` & `lua/rl_physics.lua`):** `DefaultGravityZ = -650.0 uu/s²`, piecewise throttle (`1600 -> 160 -> 0 uu/s²`), boost (`991.67 uu/s²`), brake (`-3500`), coast (`-525`), boost economy (`100/3` per s = `3.0 s` full tank), Fast-Aerial vertical lift, and Flip Cancel.
-- **Modular Pure Lua 5.1 / LuaJIT / 5.4 Engine (`lua/`):** `rl_curves.lua`, `rl_physics.lua`, `tainput_parser.lua`, `rl_delta_engine.lua`, `rl_diagnostics.lua`, `rl_console_monitor.lua`, `newton_curve_bridge.lua`, and `test_lua_engine.lua`.
-- **Read-Only `TAInput.ini` Live Sync & Zero Fake Data (`rl_curve_lab/tainput_sync.py`):** Auto-discovers `TAGame\Config\TAInput.ini` read-only and never modifies Rocket League config files. `live` mode reports genuine `0.0` idle.
-- **Auto Replay Pipeline & PowerShell Object Bridge (`rl_curve_lab/replay_pipeline.py` + `windows_dx_hud/RLReplayBridge.ps1`):** SHA-256 verified safe move from `TAGame\Demos` to `replays\archive\`, pure-stdlib UE3 binary header/body parser (`netstream_decoded = false`), and JSON/CSV exports.
-- **Native Windows DirectX GPU Cockpit (`windows_dx_hud/RLDeltaDxHud.cs`):** Standalone out-of-process **WPF Direct3D Tier 2** cockpit compiled locally via `.NET Framework 4.x csc.exe` (strict C# 5.0, pure 7-bit ASCII, zero Admin).
+```mermaid
+flowchart TD
+    XI["XInputReader (Slots 0..3, read-only)"] --> ING["Ingress Filter + Rules + DI Hooks"]
+    KB["TAInputKbmReader (RL Focus-Gated)"] --> ING
+    SIM["ManeuverSimulator (5 Calibrated Skills)"] --> INJ["SyntheticSignalInjector (SIM-ONLY)"] --> ING
+    LW["LaunchLogWatcher (Map & Server Status)"] --> ENG["DeltaCurveEngine (240 Hz, Lock-Free LUT)"]
+    ING --> ENG
+    ENG --> DIAG["Diagnostics + PassiveMLAdvisor (Verifier/Blocks/Zones)"]
+    ENG --> TRUNK["MainTrunkBridge"]
+    TRUNK --> B1["L1RamBridge -> Hot RAM + Shared Cache"]
+    TRUNK --> B2["L2JsonlBridge -> Rotating JSONL (25 MB)"]
+    TRUNK --> B3["L3SqliteBridge -> Local SQLite WAL"]
+    TRUNK --> B4["L4AnalyticsBridge -> Gold Aggregates JSON"]
+    B1 --> SSE["WebScopeServer Shared SSE Cache (127.0.0.1:8765)"]
+    SSE --> DX["DirectX GPU HUD (CYBER / THERMAL / X-RAY)"]
+    SSE --> WC["Web Console (?view=console default)"]
+    SSE --> WV["Web Charts (?view=charts / ?view=full)"]
+    ENG --> UDP["TelemetryBridge UDP:9090 (Token Bucket)"] --> LUA["LuaJIT / Lua 5.4 Monitor"]
+```
 
 ---
 
-## Verified Benchmarks (`v1.2.0` vs `v2.1.0`, Python 3.12, 20,000 ticks each)
+## Mathematical Model
 
-| Workload | µs / tick | Theoretical Max Hz | Overhead vs 240 Hz (`4166 µs`) |
-|---|---:|---:|---:|
-| `v1.2.0` Baseline (`power` + Newton-Euler only) | **`18.214`** | **`54,903 Hz`** | `0.44%` |
-| `v2.1.0` Direct (`speed_exp` + Full RL Physics + Engine) | **`110.735`** | **`9,031 Hz`** | `2.66%` |
-| `v2.1.0` 4096-LUT (`exponential` + Full RL Physics + Engine) | **`99.510`** | **`10,049 Hz`** | `2.39%` |
+### 1. Deadzone, Odd-Symmetric Response & Moving-Point Pipeline
 
-*(To benchmark and self-test the pure LuaJIT / Lua 5.4 engine locally on Windows, run `luajit lua\test_lua_engine.lua` and `luajit lua\rl_console_monitor.lua --self-test`.)*
+Every input tick evaluates:
+
+1. **Deadzone (`apply_deadzone_1d` / `apply_deadzone_2d`):** Axial (`cross`, Rocket League default) or radial (`circle`) rescaling to `[-1, 1]` with exact upper-bound snap `|x| >= 1 => ±1.0`.
+2. **Speed-Coupled Curvature (`effective_speed_exp_k`):**
+
+   $$k_{\text{eff}}(v) = \operatorname{clamp}\!\left(k_{\text{base}} + k_{\text{speed}} \cdot \operatorname{clamp}\!\left(\frac{v}{2300}, 0, 1\right), -8, 8\right)$$
+
+3. **Normalized Response (`eval_exponential` / `eval_speed_exp`):**
+
+   $$f(a, v) = \frac{e^{k_{\text{eff}}(v)\cdot a} - 1}{e^{k_{\text{eff}}(v)} - 1} \quad \text{with smooth Taylor limit } a\!\left(1 + \frac{1}{2}k(a-1)\right) \text{ as } k \to 0$$
+
+   Also supports `power`, `s_curve`, `dual_zone`, `cubic_bezier` (28-step bisection), and `newton_poly` (Newton divided differences).
+4. **`dt`-Invariant Exponential Smoothing (Moving-Point Pull):**
+
+   $$\alpha = 1 - e^{-\Delta t / \tau}, \qquad \Delta p = c_t - y_{t-1}, \qquad y_t = y_{t-1} + \alpha \cdot \Delta p$$
+
+   Logged directly into L2 JSONL, L3 SQLite, and L4 aggregates as `ema_alpha`, `point_pull_delta`, `effective_exp_k`, and `curvature_inv_uu`.
+5. **Canonical Rocket League Physics & Newton-Euler (`rl_physics.py`, `newton_euler.py`):**
+   - `DefaultGravityZ = -650.0 uu/s²`, piecewise throttle (`1600 → 160 → 0 uu/s²`), boost (`991.67 uu/s²`, `100/3` burn/s), Fast-Aerial vertical boost projection, spherical angular cap `‖ω‖ ≤ 5.5 rad/s`, Flip Cancel (`wy = 0`), quadratic aero drag, and RK2 midpoint pose integration.
+
+---
+
+## Verified Benchmarks (`v2.2.0` vs `v2.2.1`, Python 3.12, 20,000 ticks each)
+
+| Workload | `v2.2.0` µs / tick | **`v2.2.1` µs / tick** | Theoretical Max Hz | Overhead vs 240 Hz (`4166 µs`) | Speedup |
+|---|---:|---:|---:|---:|---:|
+| `v1.2.0` Baseline (`power` + Newton-Euler) | `17.309` | **`12.308`** | `81,248 Hz` | `0.30%` | `1.41×` |
+| Direct (`speed_exp` + Full RL Physics) | `107.322` | **`34.798`** | `28,737 Hz` | `0.84%` | **`3.08×`** |
+| 4096-LUT (`exponential` + Full RL Physics) | `97.493` | **`34.009`** | `29,404 Hz` | `0.82%` | **`2.87×`** |
+| **Live Pipeline (Engine + Diag + ML + 4-Layer)** | — | **`86.098`** | `11,615 Hz` | `2.07%` | Faster than bare `v2.2.0` |
+
+- **Exact Determinism (Checksums Unchanged):** `2844159.6804`, `2569711.2342`, `2542461.508`
+- **4096-LUT Max Abs Error:** `power = 3.13e-6`, `exponential = 7.18e-6`, `speed_exp = 2.34e-6`, `newton_poly = 1.41e-5`
+- **`dt`-Invariance (`60–1000 Hz`):** `max_smoothing_err = 2.22e-16`, `max_rl_air_err = 2.10e-13`
 
 ---
 
 ## Windows 11 Zero-Admin Quick Start (`D:\rl-delta-curve-lab`)
 
-### Option 1 — Git Update + DirectX GPU Cockpit (Recommended)
-
 ```powershell
-cd D:\rl-delta-curve-lab
+# Update existing install
 git pull origin release/v1.0.0
-powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -Ui dx -Mode live -Curve speed_exp
+
+# Launch DirectX GPU Cockpit + Console-First Web Scope (auto-checks/repairs .venv)
+powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -Ui both -Mode live
 ```
 
-### Option 2 — Fresh Clone or Single-File Bundle
+Or deploy from the single-file self-extracting SHA-256 verified bundle:
 
 ```powershell
-git clone -b release/v1.0.0 https://github.com/userfn-git/rl-delta-curve-lab.git D:\rl-delta-curve-lab
-cd D:\rl-delta-curve-lab
-powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1
+powershell -ExecutionPolicy Bypass -File .\dist\RL-Delta-Curve-Lab-Setup.ps1 -Ui dx -Mode live
 ```
 
-Or download the self-extracting bundle (defaults `-InstallDir` to `D:\rl-delta-curve-lab`):
+**Tip for DirectX Overlay in Fullscreen:** Set Rocket League to **Borderless Fullscreen** and toggle `COMPACT HUD` / `CLICK: ON` in `RLDeltaDxHud.exe`. Cycle visual modes via the `STYLE` pill or console: `style cyber`, `style thermal`, `style xray`.
 
-```powershell
-Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/userfn-git/rl-delta-curve-lab/release/v1.0.0/dist/RL-Delta-Curve-Lab-Setup.ps1" -OutFile "D:\RL-Delta-Curve-Lab-Setup.ps1"
-powershell -ExecutionPolicy Bypass -File "D:\RL-Delta-Curve-Lab-Setup.ps1" -Ui dx -Mode live -Curve speed_exp
+---
+
+## CLI Reference (`launch_rl_delta_lab.py`)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--mode` | `live` | `live`, `auto`, `xinput`, `kbm`, or `sim` (no fake data in `live`) |
+| `--maneuver` | `speedflip` | `speedflip`, `supersonic_drift`, `micro_dribble`, `half_flip`, `full_sweep` |
+| `--curve` | `speed_exp` | `speed_exp`, `exponential`, `power`, `s_curve`, `dual_zone`, `cubic_bezier`, `newton_poly` |
+| `--hz` | `240` | Target tick rate (`10–1000 Hz`) |
+| `--tau-ms` | `0.0` | `dt`-invariant EMA smoothing time constant (`ms`) |
+| `--ui` | `dx` | `dx`, `web`, `both`, or `none` |
+| `--port` | `8765` | Localhost HTTP/SSE port (auto-falls back to `port+1..port+15`) |
+| `--replay-action` | `move` | `move`, `copy`, or `off` for `.replay` pipeline |
+| `--hud-overlay` | off | Start DirectX HUD in compact non-focus-stealing strip |
+
+---
+
+## Local Web Scope HTTP / SSE API (`127.0.0.1:8765`)
+
+- **Views:** `/?view=console` (default, zero canvas redraws), `/?view=charts` (pop-out graphs), `/?view=full`
+- **GET:** `/api/state`, `/api/stream` (shared single-snapshot SSE, HTTP `429` above `max_sse_clients`), `/api/replays`, `/api/data-layers`, `/api/rules`, `/api/ml-advisor`, `/api/rl-status`, `/api/algorithms`, `/api/bindings`
+- **POST:** `/api/config`, `/api/engine`, `/api/export-lut`, `/api/replays/scan`, `/api/record`, `/api/luajit-console`, `/api/diagnostics/clear`, `/api/rules`, `/api/bindings`, `/api/inject-signal` (strictly `sim`-only)
+
+**Console Commands (DirectX HUD & Web):**
+`help` | `style cyber|thermal|xray` | `thermal on|off` | `xray on|off` | `layers` / `db` | `rules` | `ml` | `verify` | `blocks` | `rlstatus` | `algo` | `focus rl|any` | `inject <kind|off>` | `mistakes` | `rec start|stop` | `luajit` | `mode <m>` | `curve <c>` | `dz|k|kv|tau <v>` | `engine on|off` | `export` | `scan` | `refill` | `status` | `clear`
+
+---
+
+## Standalone LuaJIT / Lua 5.4 Console
+
+```bash
+luajit lua/rl_console_monitor.lua --live
+luajit lua/rl_console_monitor.lua --analyze logs/delta_telemetry.jsonl
+luajit lua/rl_console_monitor.lua --self-test
+```
+
+Multi-language 4096-LUT exports are written to `exports/curve_lut_4096.{json,hpp,rs,lua}` alongside `exports/TAInput_sync_snippet.ini`.
+
+---
+
+## Running Tests & Rebuilding Bundle
+
+```bash
+python3 -m rl_curve_lab.benchmark
+python3 build_windows_bundle.py
+python3 -m unittest discover -s tests -v
 ```
 
 ---
 
-## Standalone LuaJIT Console Quick Usage
+## Repository Layout
 
-```powershell
-# Live ANSI mistake & RL action monitor (no PowerShell needed inside loop)
-luajit lua\rl_console_monitor.lua --live
-
-# Analyze the latest recorded session or telemetry log
-luajit lua\rl_console_monitor.lua --analyze
-
-# Verify LuaJIT diagnostics & curve/physics math
-luajit lua\rl_console_monitor.lua --self-test
-luajit lua\test_lua_engine.lua
-```
-
----
-
-## Version History
-
-| Version | Highlights |
-|---|---|
-| **`v2.2.0`** | Motorsport Night-Carbon Telemetry Cockpit (DirectX + Web), Live Mistake & Scoped Action Console (`REC ACTIONS` + `LUAJIT CONSOLE`), `rl_diagnostics.lua`, standalone `rl_console_monitor.lua` |
-| `v2.1.0` | Modular pure Lua 5.1/LuaJIT/5.4 engine (`lua/`), Windows default path `D:\rl-delta-curve-lab` |
-| `v2.0.0` | `exponential` & `speed_exp` curves, canonical RL physics (`g=-650`), read-only `TAInput.ini` sync, SHA-256 auto `.replay` mover/exporter, DirectX GPU HUD |
+- `rl_curve_lab/` — Core Python stdlib engine: `curves.py`, `delta_engine.py`, `rl_physics.py`, `newton_euler.py`, `lut_compiler.py`, `data_layers.py`, `runtime_rules.py`, `stream_algorithms.py`, `di_pipeline.py`, `ml_advisor.py`, `sources.py`, `supervisor.py`, `web_scope.py`, `diagnostics.py`, `telemetry.py`, `telemetry_bridge.py`, `tainput_sync.py`, `replay_pipeline.py`, `tui_monitor.py`, `benchmark.py`
+- `windows_dx_hud/` — Native C# 5.0 / 7-bit ASCII DirectX WPF HUD (`RLDeltaDxHud.cs`), `launch_dx_hud.ps1`, `RLReplayBridge.ps1`
+- `lua/` — Pure portable Lua 5.1 / LuaJIT / 5.4 mirror (`rl_curves.lua`, `rl_physics.lua`, `rl_delta_engine.lua`, `tainput_parser.lua`, `rl_diagnostics.lua`, `rl_console_monitor.lua`, `newton_curve_bridge.lua`, `test_lua_engine.lua`)
+- `dist/RL-Delta-Curve-Lab-Setup.ps1` — Single-file SHA-256 verified Windows installer bundle
+- `tests/test_delta_lab.py` — Automated unit, integration, parity, safety & ASCII/C# 5.0 compliance suite
 
 ---
 
 ## Safety & Anti-Cheat Compliance
 
-- **Zero DLL injection & zero DirectX `IDXGISwapChain` hooking** (out-of-process WPF Direct3D window).
-- **Zero input injection** (`SendInput`, `SetWindowsHookEx`, `keybd_event`, `mouse_event`, virtual gamepads are never used).
-- **Zero arbitrary keylogging** (session recording logs ONLY scoped Rocket League vehicle telemetry/actions).
-- **Zero game memory access** (`OpenProcess`, `ReadProcessMemory`, `WriteProcessMemory`, `ffi.cdef` are never used).
-- **Zero writes to Rocket League config files** (`TAInput.ini` and `Launch.log` are strictly read-only).
-- **Zero shell execution in DirectX HUD** (`RLDeltaDxHud.cs` never calls `Process.Start`, `cmd.exe`, or `powershell`; `POST /api/luajit-console` launches the hardcoded `lua/rl_console_monitor.lua --live` script with `shell=False` and zero user arguments).
-- **Verified replay moves** (`Move` unlinks the source `.replay` only after exact SHA-256 copy verification).
-- **Zero Administrator rights required.**
+**RL Delta-Curve Lab is strictly 100% passive, out-of-process, and read-only.** It contains **zero**:
+- `SendInput`, `keybd_event`, `mouse_event`, or auto-gameplay/dribble bots inside Rocket League
+- `WriteProcessMemory`, `OpenProcess`, `CreateRemoteThread`, DLL injection, or memory reading
+- `IDXGISwapChain` / Exclusive Fullscreen hooking or wallhack/ESP rendering
+- `SetWindowsHookEx` or global text keylogging
+
+Visual **`THERMAL`** and **`X-RAY`** modes in `RLDeltaDxHud.cs` are strictly cosmetic WPF telemetry color/wireframe themes. If you want an AI bot that physically drives and dribbles in **offline exhibition matches**, use the official **[RLBot](https://rlbot.org/)** framework instead.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE). Copyright (c) 2026 `userfn-git`.
+MIT — see [LICENSE](LICENSE).

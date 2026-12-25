@@ -1,4 +1,4 @@
-// RL Delta-Curve Lab v2.2.0 - Native Windows DirectX GPU Motorsport Telemetry Cockpit
+// RL Delta-Curve Lab v2.2.1 - Native Windows DirectX GPU Motorsport Telemetry Cockpit
 // Frameless glass WPF Direct3D hardware rendering (ZERO DLL injection, ZERO game hooks, ZERO Admin).
 // Strictly C# 5.0 and pure 7-bit ASCII for zero-download .NET Framework 4.x csc.exe compilation.
 
@@ -26,6 +26,8 @@ namespace RLDeltaDxHud
     {
         private const int GWL_EXSTYLE = -20;
         private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
 
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -38,6 +40,8 @@ namespace RLDeltaDxHud
         private readonly JavaScriptSerializer _json;
         private readonly List<double> _dtHist;
         private readonly List<double> _d1Hist;
+        private readonly List<double> _polarTrailX;
+        private readonly List<double> _polarTrailY;
         private readonly Dictionary<string, Border> _modePills;
         private readonly Dictionary<string, Border> _curvePills;
         private readonly Dictionary<string, Border> _simPills;
@@ -53,6 +57,10 @@ namespace RLDeltaDxHud
         private bool _recording;
         private int _lastDiagSeq;
         private long _lastRenderTicks;
+        private long _lastSliderPostTicks;
+        private int _renderScheduled;
+        private Dictionary<string, object> _pendingState;
+        private string _hudStyle;
         private string _activeMode;
         private string _activeFamily;
         private string _activeManeuver;
@@ -69,12 +77,33 @@ namespace RLDeltaDxHud
         private Brush _mutedBrush;
         private Brush _cyanBrush;
         private Brush _cyanGlowBg;
+        private Brush _cyanAreaBrush;
         private Brush _amberBrush;
         private Brush _emeraldBrush;
+        private Brush _emeraldGlowBrush;
+        private Brush _emeraldTrackBrush;
+        private Brush _emeraldWedgeBrush;
+        private Brush _emeraldGuideBrush;
         private Brush _violetBrush;
         private Brush _redBrush;
+        private Brush _redDzBrush;
+        private Brush _diagRefBrush;
         private Brush _pillBgBrush;
         private Brush _pillActiveBg;
+        // Pre-cached 5-stop Thermal Heatmap brushes (purely visual telemetry color ramp)
+        private Brush _thermBlue;
+        private Brush _thermCyan;
+        private Brush _thermGreen;
+        private Brush _thermAmber;
+        private Brush _thermRed;
+        private Brush _thermAreaBrush;
+        private Brush _thermHaloBrush;
+        // Pre-cached X-Ray Wireframe brushes (purely visual telemetry HUD style)
+        private Brush _xrayBgBrush;
+        private Brush _xrayLineBrush;
+        private Brush _xrayGlowBrush;
+        private Brush _xrayGhostBrush;
+        private Brush _xrayAreaBrush;
         private FontFamily _monoFont;
         private FontFamily _uiFont;
 
@@ -87,6 +116,8 @@ namespace RLDeltaDxHud
         private Ellipse _liveDot;
         private TextBlock _topKpiText;
         private TextBlock _statusText;
+        private Border _styleBtn;
+        private TextBlock _styleBtnText;
         private Border _consoleToggleBtn;
         private TextBlock _consoleToggleText;
         private Border _compactBtn;
@@ -149,6 +180,8 @@ namespace RLDeltaDxHud
             _json.MaxJsonLength = 4 * 1024 * 1024;
             _dtHist = new List<double>();
             _d1Hist = new List<double>();
+            _polarTrailX = new List<double>();
+            _polarTrailY = new List<double>();
             _modePills = new Dictionary<string, Border>();
             _curvePills = new Dictionary<string, Border>();
             _simPills = new Dictionary<string, Border>();
@@ -161,6 +194,10 @@ namespace RLDeltaDxHud
             _syncedOnce = false;
             _updatingUi = false;
             _lastRenderTicks = 0;
+            _lastSliderPostTicks = 0;
+            _renderScheduled = 0;
+            _pendingState = null;
+            _hudStyle = "cyber";
             _activeMode = "live";
             _activeFamily = "speed_exp";
             _activeManeuver = "speedflip";
@@ -177,16 +214,38 @@ namespace RLDeltaDxHud
             _mutedBrush = FrozenBrush(134, 150, 174, 255);
             _cyanBrush = FrozenBrush(0, 229, 255, 255);
             _cyanGlowBg = FrozenBrush(0, 229, 255, 28);
+            _cyanAreaBrush = FrozenBrush(0, 229, 255, 24);
             _amberBrush = FrozenBrush(255, 176, 32, 255);
             _emeraldBrush = FrozenBrush(16, 185, 129, 255);
+            _emeraldGlowBrush = FrozenBrush(16, 185, 129, 70);
+            _emeraldTrackBrush = FrozenBrush(16, 185, 129, 100);
+            _emeraldWedgeBrush = FrozenBrush(16, 185, 129, 55);
+            _emeraldGuideBrush = FrozenBrush(16, 185, 129, 80);
             _violetBrush = FrozenBrush(168, 85, 247, 255);
             _redBrush = FrozenBrush(239, 68, 68, 255);
+            _redDzBrush = FrozenBrush(239, 68, 68, 120);
+            _diagRefBrush = FrozenBrush(71, 85, 105, 160);
             _pillBgBrush = FrozenBrush(17, 24, 39, 255);
             _pillActiveBg = FrozenBrush(8, 51, 68, 255);
+
+            _thermBlue = FrozenBrush(59, 130, 246, 255);
+            _thermCyan = FrozenBrush(6, 182, 212, 255);
+            _thermGreen = FrozenBrush(34, 197, 94, 255);
+            _thermAmber = FrozenBrush(245, 158, 11, 255);
+            _thermRed = FrozenBrush(239, 68, 68, 255);
+            _thermAreaBrush = FrozenBrush(245, 158, 11, 30);
+            _thermHaloBrush = FrozenBrush(239, 68, 68, 85);
+
+            _xrayBgBrush = FrozenBrush(6, 14, 26, 210);
+            _xrayLineBrush = FrozenBrush(226, 241, 255, 245);
+            _xrayGlowBrush = FrozenBrush(125, 211, 252, 165);
+            _xrayGhostBrush = FrozenBrush(148, 163, 184, 130);
+            _xrayAreaBrush = FrozenBrush(125, 211, 252, 20);
+
             _monoFont = new FontFamily("Consolas");
             _uiFont = new FontFamily("Segoe UI");
 
-            Title = "RL Delta-Curve Lab v2.2.0 - DirectX Telemetry Cockpit";
+            Title = "RL Delta-Curve Lab v2.2.1 - DirectX Telemetry Cockpit";
             Width = 1240;
             Height = 860;
             MinWidth = 760;
@@ -290,6 +349,13 @@ namespace RLDeltaDxHud
             };
             right.Children.Add(_opacitySlider);
 
+            _styleBtn = MakePill("STYLE: CYBER", false, 92, delegate
+            {
+                if (_hudStyle == "cyber") SetHudStyle("thermal");
+                else if (_hudStyle == "thermal") SetHudStyle("xray");
+                else SetHudStyle("cyber");
+            }, out _styleBtnText);
+            _styleBtn.Margin = new Thickness(0, 0, 5, 0);
             _consoleToggleBtn = MakePill("CONSOLE: ON", true, 84, delegate
             {
                 _consoleVisible = !_consoleVisible;
@@ -307,6 +373,7 @@ namespace RLDeltaDxHud
             _topmostBtn.Margin = new Thickness(0, 0, 5, 0);
             _clickBtn = MakePill("CLICK: OFF", false, 78, OnToggleClickThrough, out _clickBtnText);
             _clickBtn.Margin = new Thickness(0, 0, 10, 0);
+            right.Children.Add(_styleBtn);
             right.Children.Add(_consoleToggleBtn);
             right.Children.Add(_compactBtn);
             right.Children.Add(_topmostBtn);
@@ -337,7 +404,7 @@ namespace RLDeltaDxHud
             });
             left.Children.Add(new TextBlock
             {
-                Text = "// v2.2.0",
+                Text = "// v2.2.1",
                 FontFamily = _monoFont,
                 FontSize = 11.5,
                 Foreground = _cyanBrush,
@@ -504,7 +571,7 @@ namespace RLDeltaDxHud
             _dzSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _dzVal.Text = FormatDouble(_dzSlider.Value, "F2");
-                if (!_updatingUi) PostJson("/api/config", "{\"deadzone\":" + FormatDouble(_dzSlider.Value, "F3") + "}");
+                if (!_updatingUi) PostSliderJson("{\"deadzone\":" + FormatDouble(_dzSlider.Value, "F3") + "}");
             };
             side.Children.Add(MakeSliderRow("DEADZONE", _dzSlider, _dzVal, _fgBrush));
 
@@ -516,7 +583,7 @@ namespace RLDeltaDxHud
                 _expVal.Text = FormatDouble(_expSlider.Value, "F2");
                 if (_updatingUi) return;
                 string field = (_activeFamily == "power" || _activeFamily == "s_curve") ? "exponent" : "exp_k";
-                PostJson("/api/config", "{\"" + field + "\":" + FormatDouble(_expSlider.Value, "F3") + "}");
+                PostSliderJson("{\"" + field + "\":" + FormatDouble(_expSlider.Value, "F3") + "}");
             };
             side.Children.Add(MakeCustomSliderRow(_expLabel, _expSlider, _expVal));
 
@@ -526,7 +593,7 @@ namespace RLDeltaDxHud
             _spdKSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _spdKVal.Text = FormatDouble(_spdKSlider.Value, "F2");
-                if (!_updatingUi) PostJson("/api/config", "{\"speed_coupling\":" + FormatDouble(_spdKSlider.Value, "F3") + "}");
+                if (!_updatingUi) PostSliderJson("{\"speed_coupling\":" + FormatDouble(_spdKSlider.Value, "F3") + "}");
             };
             side.Children.Add(MakeCustomSliderRow(_spdKLabel, _spdKSlider, _spdKVal));
 
@@ -535,7 +602,7 @@ namespace RLDeltaDxHud
             _tauSlider.ValueChanged += delegate(object s, RoutedPropertyChangedEventArgs<double> e)
             {
                 _tauVal.Text = FormatDouble(_tauSlider.Value, "F0") + " ms";
-                if (!_updatingUi) PostJson("/api/config", "{\"tau_ms\":" + FormatDouble(_tauSlider.Value, "F1") + "}");
+                if (!_updatingUi) PostSliderJson("{\"tau_ms\":" + FormatDouble(_tauSlider.Value, "F1") + "}");
             };
             side.Children.Add(MakeSliderRow("SMOOTH TAU", _tauSlider, _tauVal, _fgBrush));
 
@@ -1182,6 +1249,76 @@ namespace RLDeltaDxHud
             _running = false;
         }
 
+        private void UpdateOverlayExStyle()
+        {
+            try
+            {
+                WindowInteropHelper helper = new WindowInteropHelper(this);
+                IntPtr hwnd = helper.Handle;
+                if (hwnd == IntPtr.Zero) return;
+                int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+                int desired = exStyle;
+                if (_clickThrough || _hudMode)
+                {
+                    desired = desired | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                }
+                else
+                {
+                    desired = desired & (~WS_EX_NOACTIVATE);
+                }
+                if (_clickThrough)
+                {
+                    desired = desired | WS_EX_TRANSPARENT;
+                }
+                else
+                {
+                    desired = desired & (~WS_EX_TRANSPARENT);
+                }
+                SetWindowLong(hwnd, GWL_EXSTYLE, desired);
+            }
+            catch
+            {
+                _clickThrough = false;
+            }
+        }
+
+        private void SetHudStyle(string styleName)
+        {
+            string s = (styleName ?? "cyber").Trim().ToLowerInvariant();
+            if (s != "thermal" && s != "xray") s = "cyber";
+            _hudStyle = s;
+            if (_styleBtn != null && _styleBtnText != null)
+            {
+                string label = (s == "thermal") ? "STYLE: THERMAL" : ((s == "xray") ? "STYLE: X-RAY" : "STYLE: CYBER");
+                SetPillState(_styleBtn, _styleBtnText, s != "cyber", label);
+            }
+            Brush canvasBg = (s == "xray") ? _xrayBgBrush : _scopeBgBrush;
+            if (_curveCanvas != null) _curveCanvas.Background = canvasBg;
+            if (_gaugeCanvas != null) _gaugeCanvas.Background = canvasBg;
+            if (_polarCanvas != null) _polarCanvas.Background = canvasBg;
+            if (_attitudeCanvas != null) _attitudeCanvas.Background = canvasBg;
+            if (_scopeCanvas != null) _scopeCanvas.Background = canvasBg;
+            if (_outerShell != null)
+            {
+                _outerShell.Background = (s == "xray") ? _xrayBgBrush : _obsidianBrush;
+                _outerShell.BorderBrush = (s == "thermal") ? _thermAmber : ((s == "xray") ? _xrayGlowBrush : _borderBrush);
+            }
+            if (_latestState != null && !_hudMode)
+            {
+                RenderAll(_latestState);
+            }
+        }
+
+        private Brush ThermalBrush(double t)
+        {
+            double u = Clamp(t, 0.0, 1.0);
+            if (u < 0.25) return _thermBlue;
+            if (u < 0.50) return _thermCyan;
+            if (u < 0.72) return _thermGreen;
+            if (u < 0.88) return _thermAmber;
+            return _thermRed;
+        }
+
         private void SetHudMode(bool enabled)
         {
             if (enabled == _hudMode) return;
@@ -1211,38 +1348,52 @@ namespace RLDeltaDxHud
                 Width = Math.Max(900, _savedWidth);
                 Height = Math.Max(600, _savedHeight);
             }
+            UpdateOverlayExStyle();
         }
 
         private void OnToggleClickThrough()
         {
             _clickThrough = !_clickThrough;
-            try
-            {
-                WindowInteropHelper helper = new WindowInteropHelper(this);
-                IntPtr hwnd = helper.Handle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-                    if (_clickThrough)
-                    {
-                        SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_TRANSPARENT);
-                    }
-                    else
-                    {
-                        SetWindowLong(hwnd, GWL_EXSTYLE, exStyle & (~WS_EX_TRANSPARENT));
-                    }
-                }
-            }
-            catch
-            {
-                _clickThrough = false;
-            }
+            UpdateOverlayExStyle();
             SetPillState(_clickBtn, _clickBtnText, _clickThrough, _clickThrough ? "CLICK: ON" : "CLICK: OFF");
+        }
+
+        private void PostSliderJson(string body)
+        {
+            long nowTicks = DateTime.UtcNow.Ticks;
+            if (nowTicks - _lastSliderPostTicks < 500000L) return;
+            _lastSliderPostTicks = nowTicks;
+            PostJson("/api/config", body);
         }
 
         private void PostJson(string path, string body)
         {
             PostJsonWithCallback(path, body, null);
+        }
+
+        private void GetJsonWithCallback(string path, Action<string> onResponse)
+        {
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                string respText = null;
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_baseUrl + path);
+                    req.Method = "GET";
+                    req.KeepAlive = false;
+                    req.Timeout = 3000;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        respText = sr.ReadToEnd();
+                    }
+                }
+                catch { }
+                if (onResponse != null && respText != null)
+                {
+                    Dispatcher.BeginInvoke(new Action<string>(onResponse), DispatcherPriority.Normal, respText);
+                }
+            });
         }
 
         private void PostJsonWithCallback(string path, string body, Action<string> onResponse)
@@ -1255,6 +1406,7 @@ namespace RLDeltaDxHud
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_baseUrl + path);
                     req.Method = "POST";
                     req.ContentType = "application/json";
+                    req.KeepAlive = false;
                     req.Timeout = 3000;
                     byte[] bytes = Encoding.UTF8.GetBytes(body);
                     req.ContentLength = bytes.Length;
@@ -1346,7 +1498,141 @@ namespace RLDeltaDxHud
 
             if (cmd == "help")
             {
-                AppendConsoleLine("SYS", "help | mistakes | rec start|stop | luajit | mode live|xinput|kbm|sim | curve <name> | dz <v> | k <v> | kv <v> | tau <ms> | engine on|off | export | scan | refill | status | clear", _mutedBrush);
+                AppendConsoleLine("SYS", "help | style cyber|thermal|xray | thermal on|off | xray on|off | layers | db | rules | ml | verify | blocks | rlstatus | algo | focus rl|any | inject <kind|off> | mistakes | rec start|stop | luajit | mode <m> | curve <c> | dz|k|kv|tau <v> | engine on|off | export | scan | refill | status | clear", _mutedBrush);
+            }
+            else if (cmd == "style" && arg.Length > 0)
+            {
+                SetHudStyle(arg);
+                AppendConsoleLine("GOOD", "HUD visual style -> " + _hudStyle.ToUpperInvariant() + " (visual telemetry only)", _cyanBrush);
+            }
+            else if (cmd == "thermal")
+            {
+                bool on = (arg != "off" && arg != "0");
+                SetHudStyle(on ? "thermal" : "cyber");
+                AppendConsoleLine("GOOD", "Thermal heatmap ramp -> " + (on ? "ON" : "OFF"), on ? _thermAmber : _cyanBrush);
+            }
+            else if (cmd == "xray")
+            {
+                bool on = (arg != "off" && arg != "0");
+                SetHudStyle(on ? "xray" : "cyber");
+                AppendConsoleLine("GOOD", "X-Ray wireframe telemetry mode -> " + (on ? "ON" : "OFF"), on ? _xrayGlowBrush : _cyanBrush);
+            }
+            else if (cmd == "layers" || cmd == "db")
+            {
+                GetJsonWithCallback("/api/data-layers", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> tr = GetDict(r, "trunk_bridge");
+                        Dictionary<string, object> l1 = GetDict(r, "l1_hot_ram");
+                        Dictionary<string, object> l2 = GetDict(r, "l2_raw_jsonl");
+                        Dictionary<string, object> l3 = GetDict(r, "l3_sqlite_wal");
+                        Dictionary<string, object> l4 = GetDict(r, "l4_analytics");
+                        AppendConsoleLine("SYS", "Trunk=" + ((int)GetDouble(tr, "dispatched_ticks", 0.0)).ToString(CultureInfo.InvariantCulture) + " | L1=" + ((int)GetDouble(l1, "depth", 0.0)).ToString(CultureInfo.InvariantCulture) + " L2=" + ((int)GetDouble(l2, "records_written", 0.0)).ToString(CultureInfo.InvariantCulture) + " L3=" + ((int)GetDouble(l3, "rows_samples", 0.0)).ToString(CultureInfo.InvariantCulture) + " L4=" + ((int)GetDouble(l4, "sample_count", 0.0)).ToString(CultureInfo.InvariantCulture), _cyanBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "rules")
+            {
+                GetJsonWithCallback("/api/rules", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> cfg = GetDict(r, "rules");
+                        AppendConsoleLine("SYS", "Compliant=" + GetBool(r, "compliant", true).ToString() + " lowLat=" + GetBool(cfg, "low_latency_game_mode", true).ToString() + " kbmGate=" + GetBool(cfg, "kbm_focus_gate", true).ToString() + " recoveries=" + ((int)GetDouble(r, "recoveries", 0.0)).ToString(CultureInfo.InvariantCulture), _cyanBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "ml")
+            {
+                GetJsonWithCallback("/api/ml-advisor", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        AppendConsoleLine("GOOD", "Pred=" + GetString(r, "predicted_maneuver", "idle") + " | Consist=" + FormatDouble(GetDouble(r, "consistency_score", 100.0), "F1") + "% | Rec DZ=" + FormatDouble(GetDouble(r, "recommended_deadzone", 0.05), "F2") + " k=" + FormatDouble(GetDouble(r, "recommended_exp_k", 2.5), "F2"), _emeraldBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "verify")
+            {
+                GetJsonWithCallback("/api/ml-advisor", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> sv = GetDict(r, "skill_verification");
+                        Dictionary<string, object> skills = GetDict(sv, "skills");
+                        if (skills != null)
+                        {
+                            foreach (KeyValuePair<string, object> kv in skills)
+                            {
+                                Dictionary<string, object> s = kv.Value as Dictionary<string, object>;
+                                if (s == null) continue;
+                                bool ok = GetBool(s, "verified", false);
+                                string stStr = GetString(s, "status", "PENDING");
+                                AppendConsoleLine(ok ? "GOOD" : "SYS", kv.Key + ": " + stStr + " score=" + FormatDouble(GetDouble(s, "score", 0.0), "F0") + " ticks=" + ((int)GetDouble(s, "ticks", 0.0)).ToString(CultureInfo.InvariantCulture) + " cone=" + ((int)GetDouble(s, "cone_hits", 0.0)).ToString(CultureInfo.InvariantCulture), ok ? _emeraldBrush : _mutedBrush);
+                            }
+                        }
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "blocks")
+            {
+                GetJsonWithCallback("/api/ml-advisor", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> az = GetDict(r, "arena_zone");
+                        Dictionary<string, object> mb = GetDict(r, "mapping_blocks");
+                        AppendConsoleLine("SYS", "Zone=" + GetString(az, "current", "MIDFIELD") + " | TotalBlocks=" + ((int)GetDouble(mb, "total_blocks", 0.0)).ToString(CultureInfo.InvariantCulture), _amberBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "rlstatus")
+            {
+                GetJsonWithCallback("/api/rl-status", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        AppendConsoleLine("SYS", "RL running=" + GetBool(r, "running_hint", false).ToString() + " match=" + GetString(r, "match_state", "WAITING") + " map=" + GetString(r, "map_name", "Unknown") + " srv=" + GetString(r, "server_region", "-") + " " + GetString(r, "server_endpoint", ""), _cyanBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "algo")
+            {
+                GetJsonWithCallback("/api/algorithms", delegate(string resp)
+                {
+                    try
+                    {
+                        Dictionary<string, object> r = _json.Deserialize<Dictionary<string, object>>(resp);
+                        Dictionary<string, object> cb = GetDict(r, "cache_buffer");
+                        AppendConsoleLine("SYS", "Grade=" + GetString(r, "stability_grade", "WARMING") + " jitMs=" + FormatDouble(GetDouble(cb, "jitter_ms", 0.0), "F3"), _cyanBrush);
+                    }
+                    catch { }
+                });
+            }
+            else if (cmd == "focus")
+            {
+                bool gate = (arg != "any");
+                PostJson("/api/rules", "{\"kbm_focus_gate\":" + (gate ? "true" : "false") + "}");
+                AppendConsoleLine("GOOD", "KBM RL focus gate -> " + (gate ? "ON (RL only)" : "OFF (any window)"), _emeraldBrush);
+            }
+            else if (cmd == "inject")
+            {
+                string kind = (arg.Length == 0 || arg == "off") ? "none" : arg;
+                PostJson("/api/inject-signal", "{\"kind\":\"" + kind + "\",\"amplitude\":0.35,\"duration_s\":3.0}");
+                AppendConsoleLine("SYS", "Requested SIM-ONLY signal injector kind=" + kind, _violetBrush);
             }
             else if (cmd == "clear")
             {
@@ -1448,11 +1734,21 @@ namespace RLDeltaDxHud
             {
                 Dictionary<string, object> cfg = GetDict(_latestState, "config");
                 Dictionary<string, object> stats = GetDict(_latestState, "stats");
-                AppendConsoleLine("SYS", "v" + GetString(_latestState, "version", "?") + " | mode=" + GetString(_latestState, "mode", "?") + " | curve=" + GetString(cfg, "family", "?") + " | hz=" + FormatDouble(GetDouble(stats, "effective_hz", 0.0), "F0") + " | rec=" + (_recording ? "ON" : "OFF"), _cyanBrush);
+                AppendConsoleLine("SYS", "v" + GetString(_latestState, "version", "?") + " | mode=" + GetString(_latestState, "mode", "?") + " | curve=" + GetString(cfg, "family", "?") + " | style=" + _hudStyle + " | hz=" + FormatDouble(GetDouble(stats, "effective_hz", 0.0), "F0") + " | rec=" + (_recording ? "ON" : "OFF"), _cyanBrush);
             }
             else
             {
                 AppendConsoleLine("WARN", "Unknown command '" + cmd + "'. Type 'help'.", _amberBrush);
+            }
+        }
+
+        private void RenderPending()
+        {
+            Dictionary<string, object> next = Interlocked.Exchange(ref _pendingState, null);
+            Interlocked.Exchange(ref _renderScheduled, 0);
+            if (next != null)
+            {
+                RenderAll(next);
             }
         }
 
@@ -1465,7 +1761,7 @@ namespace RLDeltaDxHud
                     HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_baseUrl + "/api/stream");
                     req.Method = "GET";
                     req.Timeout = 5000;
-                    req.ReadWriteTimeout = 5000;
+                    req.ReadWriteTimeout = 15000;
                     using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                     using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                     {
@@ -1487,7 +1783,11 @@ namespace RLDeltaDxHud
                             Dictionary<string, object> parsed = _json.Deserialize<Dictionary<string, object>>(payload);
                             if (parsed != null)
                             {
-                                Dispatcher.BeginInvoke(new Action<Dictionary<string, object>>(RenderAll), DispatcherPriority.Render, parsed);
+                                Interlocked.Exchange(ref _pendingState, parsed);
+                                if (Interlocked.CompareExchange(ref _renderScheduled, 1, 0) == 0)
+                                {
+                                    Dispatcher.BeginInvoke(new Action(RenderPending), DispatcherPriority.Render);
+                                }
                             }
                         }
                     }
@@ -1520,6 +1820,10 @@ namespace RLDeltaDxHud
             Dictionary<string, object> rec = GetDict(st, "recorder");
             Dictionary<string, object> lut = GetDict(st, "lut");
             Dictionary<string, object> lw = GetDict(st, "log_watcher");
+            Dictionary<string, object> rl = GetDict(st, "rl_status");
+            Dictionary<string, object> ml = GetDict(st, "ml_advisor");
+            Dictionary<string, object> sv = GetDict(ml, "skill_verification");
+            Dictionary<string, object> az = GetDict(ml, "arena_zone");
 
             string mode = GetString(st, "mode", "live");
             string family = GetString(cfg, "family", "speed_exp");
@@ -1545,6 +1849,17 @@ namespace RLDeltaDxHud
                 _tauSlider.Value = GetDouble(st, "tau_ms", 0.0);
                 _updatingUi = false;
                 _syncedOnce = true;
+            }
+            else if (mode != _activeMode || family != _activeFamily || maneuver != _activeManeuver)
+            {
+                // Continuous pill sync across DirectX HUD, Web Console & Web Charts
+                _updatingUi = true;
+                _activeMode = mode;
+                _activeFamily = family;
+                _activeManeuver = maneuver;
+                UpdateExpSliderRange(family);
+                RefreshPillGroups();
+                _updatingUi = false;
             }
 
             _enginePillText.Text = _engineOn ? "ENGINE: ACTIVE" : "ENGINE: PAUSED";
@@ -1638,6 +1953,13 @@ namespace RLDeltaDxHud
                 if (_dtHist.Count > 140) _dtHist.RemoveAt(0);
                 _d1Hist.Add(d1);
                 if (_d1Hist.Count > 140) _d1Hist.RemoveAt(0);
+                _polarTrailX.Add(GetDouble(last, "smooth_steer", 0.0));
+                _polarTrailY.Add(GetDouble(last, "smooth_pitch", 0.0));
+                if (_polarTrailX.Count > 16)
+                {
+                    _polarTrailX.RemoveAt(0);
+                    _polarTrailY.RemoveAt(0);
+                }
 
                 _topKpiText.Text = (_engineOn ? FormatDouble(effHz, "F0") + " Hz" : "PAUSED") +
                     "  |  dt " + FormatDouble(dtMs, "F2") + " ms" +
@@ -1658,14 +1980,18 @@ namespace RLDeltaDxHud
                 _gaugeBadge.Text = stateTag;
                 _gaugeBadge.Foreground = stateCol;
 
-                double thrA = GetDouble(last, "rl_throttle_accel", 0.0);
                 double dragN = GetDouble(last, "drag_force_n", 0.0);
-                double dragW = GetDouble(last, "drag_power_w", 0.0);
+                string mapName = GetString(rl, "map_name", GetString(lw, "map_name", "Unknown"));
+                string matchState = GetString(rl, "match_state", "WAITING");
+                string srvReg = GetString(rl, "server_region", "-");
+                string zoneName = GetString(az, "current", "MIDFIELD");
+                int verCnt = (int)GetDouble(sv, "verified_count", 0.0);
+                int verTot = (int)GetDouble(sv, "total_skills", 5.0);
                 _footStripText.Text = "SRC " + GetString(last, "source_name", "-") +
-                    "  |  Accel " + FormatDouble(thrA, "F0") + " uu/s2" +
-                    "  |  Drag " + FormatDouble(dragN, "F1") + " N (" + FormatDouble(dragW, "F0") + " W)" +
-                    "  |  g=-650 uu/s2" +
-                    "  |  Map " + GetString(lw, "map_name", "Unknown") +
+                    "  |  " + matchState + " (" + mapName + " " + srvReg + ")" +
+                    "  |  Zone " + zoneName +
+                    "  |  Skills " + verCnt.ToString(CultureInfo.InvariantCulture) + "/" + verTot.ToString(CultureInfo.InvariantCulture) +
+                    "  |  Drag " + FormatDouble(dragN, "F1") + " N" +
                     "  |  LUT " + GetString(lut, "checksum_short", "-");
 
                 if (_hudMode)
@@ -1687,7 +2013,7 @@ namespace RLDeltaDxHud
             {
                 DrawCurveCanvas(st, last, family, cfgDz, cfgExpK, cfgSpdK);
                 DrawGaugeCanvas(last);
-                DrawPolarCanvas(last);
+                DrawPolarCanvas(last, cfgDz);
                 DrawAttitudeCanvas(last);
                 DrawScopeCanvas();
             }
@@ -1716,7 +2042,7 @@ namespace RLDeltaDxHud
                 double y = 0.0;
                 if (ax > dz)
                 {
-                    double norm = (ax - dz) / (1.0 - dz);
+                    double norm = (ax >= 1.0) ? 1.0 : ((ax - dz) / (1.0 - dz));
                     double mag = EvalExp(norm, kVal);
                     y = (x < 0.0) ? -mag : mag;
                 }
@@ -1732,22 +2058,32 @@ namespace RLDeltaDxHud
             double h = _curveCanvas.ActualHeight;
             if (w < 40 || h < 40) return;
 
+            bool isTherm = (_hudStyle == "thermal");
+            bool isXray = (_hudStyle == "xray");
+            Brush gridCol = isXray ? _xrayGhostBrush : _gridBrush;
+            double spdRatio = (last != null) ? Clamp(GetDouble(last, "speed_uu", 0.0) / 2300.0, 0.0, 1.0) : 0.0;
+            Brush mainStroke = isTherm ? ThermalBrush(spdRatio) : (isXray ? _xrayLineBrush : _cyanBrush);
+            Brush areaFill = isTherm ? _thermAreaBrush : (isXray ? _xrayAreaBrush : _cyanAreaBrush);
+
             for (int i = 1; i < 4; i++)
             {
-                AddLine(_curveCanvas, (w * i) / 4.0, 0, (w * i) / 4.0, h, _gridBrush, 1.0, false);
-                AddLine(_curveCanvas, 0, (h * i) / 4.0, w, (h * i) / 4.0, _gridBrush, 1.0, false);
+                AddLine(_curveCanvas, (w * i) / 4.0, 0, (w * i) / 4.0, h, gridCol, isXray ? 0.8 : 1.0, isXray);
+                AddLine(_curveCanvas, 0, (h * i) / 4.0, w, (h * i) / 4.0, gridCol, isXray ? 0.8 : 1.0, isXray);
             }
             AddLine(_curveCanvas, 0, h * 0.5, w, h * 0.5, _borderBrush, 1.2, false);
             AddLine(_curveCanvas, w * 0.5, 0, w * 0.5, h, _borderBrush, 1.2, false);
-            AddLine(_curveCanvas, 0, h, w, 0, FrozenBrush(71, 85, 105, 160), 1.0, true);
+            AddLine(_curveCanvas, 0, h, w, 0, _diagRefBrush, 1.0, true);
 
             if (family == "speed_exp")
             {
-                DrawGhostSpeedCurve(dz, expK, _violetBrush);
-                DrawGhostSpeedCurve(dz, expK + spdK, _amberBrush);
+                DrawGhostSpeedCurve(dz, expK, isXray ? _xrayGhostBrush : _violetBrush);
+                DrawGhostSpeedCurve(dz, expK + spdK, isXray ? _xrayGlowBrush : _amberBrush);
+                string glText = isTherm
+                    ? "THERMAL RAMP: Blue(0) -> Cyan -> Green -> Amber -> Red(2300)"
+                    : (isXray ? "X-RAY WIREFRAME: Ghost v=0 / v=2300  |  Solid: live v" : "Violet: v=0  |  Cyan: live v  |  Amber: v=2300");
                 TextBlock gl = new TextBlock
                 {
-                    Text = "Violet: v=0  |  Cyan: live v  |  Amber: v=2300",
+                    Text = glText,
                     FontFamily = _monoFont,
                     FontSize = 9.5,
                     Foreground = _mutedBrush
@@ -1760,8 +2096,8 @@ namespace RLDeltaDxHud
             IList pts = (st != null && st.ContainsKey("curve_points")) ? (st["curve_points"] as IList) : null;
             if (pts != null && pts.Count > 1)
             {
-                Polygon area = new Polygon { Fill = FrozenBrush(0, 229, 255, 22) };
-                Polyline line = new Polyline { Stroke = _cyanBrush, StrokeThickness = 2.4 };
+                Polygon area = new Polygon { Fill = areaFill };
+                Polyline line = new Polyline { Stroke = mainStroke, StrokeThickness = isXray ? 1.8 : 2.4 };
                 area.Points.Add(new Point(0, h * 0.5));
                 for (int i = 0; i < pts.Count; i++)
                 {
@@ -1784,10 +2120,14 @@ namespace RLDeltaDxHud
                 double ry = GetDouble(last, "smooth_steer", 0.0);
                 double px = ((rx + 1.0) * 0.5) * w;
                 double py = ((1.0 - ry) * 0.5) * h;
-                AddLine(_curveCanvas, px, 0, px, h, FrozenBrush(16, 185, 129, 80), 1.0, true);
-                AddLine(_curveCanvas, 0, py, w, py, FrozenBrush(16, 185, 129, 80), 1.0, true);
-                AddDot(_curveCanvas, px, py, 8.0, FrozenBrush(16, 185, 129, 70));
-                AddDot(_curveCanvas, px, py, 4.5, _emeraldBrush);
+                Brush guide = isTherm ? _thermAmber : (isXray ? _xrayGlowBrush : _emeraldGuideBrush);
+                Brush halo = isTherm ? _thermHaloBrush : (isXray ? _xrayAreaBrush : _emeraldGlowBrush);
+                Brush dot = isTherm ? ThermalBrush(spdRatio) : (isXray ? _xrayLineBrush : _emeraldBrush);
+                AddLine(_curveCanvas, px, 0, px, h, guide, 1.0, true);
+                AddLine(_curveCanvas, 0, py, w, py, guide, 1.0, true);
+                if (isTherm) AddDot(_curveCanvas, px, py, 14.0, halo);
+                AddDot(_curveCanvas, px, py, 8.0, halo);
+                AddDot(_curveCanvas, px, py, 4.5, dot);
             }
         }
 
@@ -1801,6 +2141,8 @@ namespace RLDeltaDxHud
             double speed = (last != null) ? GetDouble(last, "speed_uu", 0.0) : 0.0;
             double boost = (last != null) ? GetDouble(last, "rl_boost_amount", 100.0) : 100.0;
             double wasted = (last != null) ? GetDouble(last, "rl_boost_wasted", 0.0) : 0.0;
+            bool isTherm = (_hudStyle == "thermal");
+            bool isXray = (_hudStyle == "xray");
 
             double cx = w * 0.5;
             double cy = h * 0.54;
@@ -1811,19 +2153,21 @@ namespace RLDeltaDxHud
 
             // Tracks
             DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg, startDeg + sweepDeg, _gridBrush, 9.0);
-            DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg + sweepDeg * (2200.0 / 2300.0), startDeg + sweepDeg, FrozenBrush(16, 185, 129, 100), 9.0);
+            DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg + sweepDeg * (2200.0 / 2300.0), startDeg + sweepDeg, _emeraldTrackBrush, 9.0);
             DrawArc(_gaugeCanvas, cx, cy, rInner, startDeg, startDeg + sweepDeg, _gridBrush, 6.0);
 
             // Active arcs
             double spRatio = Clamp(speed / 2300.0, 0.0, 1.0);
             if (spRatio > 0.005)
             {
-                DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg, startDeg + sweepDeg * spRatio, speed >= 2200.0 ? _emeraldBrush : _cyanBrush, 9.0);
+                Brush spCol = isTherm ? ThermalBrush(spRatio) : (isXray ? _xrayLineBrush : (speed >= 2200.0 ? _emeraldBrush : _cyanBrush));
+                DrawArc(_gaugeCanvas, cx, cy, rOuter, startDeg, startDeg + sweepDeg * spRatio, spCol, isXray ? 5.0 : 9.0);
             }
             double bRatio = Clamp(boost / 100.0, 0.0, 1.0);
             if (bRatio > 0.005)
             {
-                DrawArc(_gaugeCanvas, cx, cy, rInner, startDeg, startDeg + sweepDeg * bRatio, boost > 20.0 ? _amberBrush : _redBrush, 6.0);
+                Brush bCol = isTherm ? ThermalBrush(1.0 - bRatio) : (isXray ? _xrayGlowBrush : (boost > 20.0 ? _amberBrush : _redBrush));
+                DrawArc(_gaugeCanvas, cx, cy, rInner, startDeg, startDeg + sweepDeg * bRatio, bCol, 6.0);
             }
 
             AddCenteredText(_gaugeCanvas, FormatDouble(speed, "F0"), cx, cy - 18, 22, _fgBrush, true);
@@ -1832,47 +2176,95 @@ namespace RLDeltaDxHud
             AddCenteredText(_gaugeCanvas, "WASTE " + FormatDouble(wasted, "F1"), cx, cy + rInner * 0.80, 8.5, _mutedBrush, false);
         }
 
-        private void DrawPolarCanvas(Dictionary<string, object> last)
+        private void DrawPolarCanvas(Dictionary<string, object> last, double dz)
         {
             _polarCanvas.Children.Clear();
             double w = _polarCanvas.ActualWidth;
             double h = _polarCanvas.ActualHeight;
             if (w < 60 || h < 60) return;
 
+            bool isTherm = (_hudStyle == "thermal");
+            bool isXray = (_hudStyle == "xray");
             double cx = w * 0.5;
             double cy = h * 0.52;
             double r = Math.Min(w, h) * 0.40;
 
-            Brush wedge = FrozenBrush(16, 185, 129, 55);
-            DrawWedge(_polarCanvas, cx, cy, r, -90.0 - 42.0, -90.0 - 30.0, wedge);
-            DrawWedge(_polarCanvas, cx, cy, r, -90.0 + 30.0, -90.0 + 42.0, wedge);
+            DrawWedge(_polarCanvas, cx, cy, r, -90.0 - 42.0, -90.0 - 30.0, _emeraldWedgeBrush);
+            DrawWedge(_polarCanvas, cx, cy, r, -90.0 + 30.0, -90.0 + 42.0, _emeraldWedgeBrush);
 
             double[] rings = new double[] { 0.33, 0.66, 1.0 };
             for (int i = 0; i < rings.Length; i++)
             {
                 double rr = r * rings[i];
-                Ellipse el = new Ellipse { Width = rr * 2, Height = rr * 2, Stroke = _gridBrush, StrokeThickness = 1.0 };
+                Ellipse el = new Ellipse { Width = rr * 2, Height = rr * 2, Stroke = isXray ? _xrayGhostBrush : _gridBrush, StrokeThickness = 1.0 };
                 Canvas.SetLeft(el, cx - rr);
                 Canvas.SetTop(el, cy - rr);
                 _polarCanvas.Children.Add(el);
             }
+            // Deadzone ring
+            double dzR = r * Clamp(dz, 0.0, 0.9);
+            if (dzR > 1.0)
+            {
+                Ellipse dzEl = new Ellipse { Width = dzR * 2, Height = dzR * 2, Stroke = _redDzBrush, StrokeThickness = 1.0 };
+                Canvas.SetLeft(dzEl, cx - dzR);
+                Canvas.SetTop(dzEl, cy - dzR);
+                _polarCanvas.Children.Add(dzEl);
+            }
             AddLine(_polarCanvas, cx - r, cy, cx + r, cy, _borderBrush, 1.0, false);
             AddLine(_polarCanvas, cx, cy - r, cx, cy + r, _borderBrush, 1.0, false);
 
-            string coneLabel = "30-42 DEG CONE";
+            string coneLabel = "RAW + CURVED RADAR";
             Brush coneCol = _mutedBrush;
             if (last != null)
             {
+                // 16-point fading trail
+                int tCount = _polarTrailX.Count;
+                for (int i = 0; i < tCount; i++)
+                {
+                    double tx = cx + _polarTrailX[i] * r;
+                    double ty = cy - _polarTrailY[i] * r;
+                    double magT = Math.Sqrt(_polarTrailX[i] * _polarTrailX[i] + _polarTrailY[i] * _polarTrailY[i]);
+                    Brush tb = isTherm ? ThermalBrush(magT) : (isXray ? _xrayGlowBrush : _cyanGlowBg);
+                    AddDot(_polarCanvas, tx, ty, 2.0 + (i / 8.0), tb);
+                }
+
+                // RAW stick dashed vector
+                double rx = GetDouble(last, "raw_steer", 0.0);
+                double ry = GetDouble(last, "raw_pitch", 0.0);
+                double rpx = cx + rx * r;
+                double rpy = cy - ry * r;
+                AddLine(_polarCanvas, cx, cy, rpx, rpy, isXray ? _xrayGhostBrush : _amberBrush, 1.5, true);
+
+                // CURVED vector + filled triangular arrowhead
                 double sx = GetDouble(last, "smooth_steer", 0.0);
                 double sy = GetDouble(last, "smooth_pitch", 0.0);
                 bool inCone = GetBool(last, "speedflip_in_cone", false);
                 double deg = GetDouble(last, "speedflip_angle_deg", 0.0);
-                coneCol = inCone ? _emeraldBrush : _cyanBrush;
+                double sMag = Math.Sqrt(sx * sx + sy * sy);
+                coneCol = isTherm ? ThermalBrush(sMag) : (isXray ? _xrayLineBrush : (inCone ? _emeraldBrush : _cyanBrush));
                 coneLabel = inCone ? "IN CONE (" + FormatDouble(deg, "F0") + " deg)" : FormatDouble(deg, "F0") + " deg";
                 double vx = cx + sx * r;
                 double vy = cy - sy * r;
-                AddLine(_polarCanvas, cx, cy, vx, vy, coneCol, 2.5, false);
-                AddDot(_polarCanvas, vx, vy, 5.0, coneCol);
+                AddLine(_polarCanvas, cx, cy, vx, vy, coneCol, 2.6, false);
+
+                double dx = vx - cx;
+                double dy = vy - cy;
+                double dLen = Math.Sqrt(dx * dx + dy * dy);
+                if (dLen > 5.0)
+                {
+                    double ux = dx / dLen;
+                    double uy = dy / dLen;
+                    double sz = 8.0;
+                    Polygon arrow = new Polygon { Fill = coneCol };
+                    arrow.Points.Add(new Point(vx + ux * 2.0, vy + uy * 2.0));
+                    arrow.Points.Add(new Point(vx - ux * sz - uy * sz * 0.55, vy - uy * sz + ux * sz * 0.55));
+                    arrow.Points.Add(new Point(vx - ux * sz + uy * sz * 0.55, vy - uy * sz - ux * sz * 0.55));
+                    _polarCanvas.Children.Add(arrow);
+                }
+                else
+                {
+                    AddDot(_polarCanvas, vx, vy, 4.0, coneCol);
+                }
             }
             AddCenteredText(_polarCanvas, coneLabel, cx, 6, 9, coneCol, true);
         }
@@ -1890,15 +2282,17 @@ namespace RLDeltaDxHud
             double wNorm = GetDouble(last, "rl_omega_norm", 0.0);
             double pitchDeg = GetDouble(last, "rl_pitch_angle_deg", 0.0);
             double posZ = GetDouble(last, "rl_pos_z", 0.0);
+            bool isTherm = (_hudStyle == "thermal");
+            bool isXray = (_hudStyle == "xray");
 
             double pad = 10;
             double colW = (w - pad * 3.0) * 0.5;
             double step = Math.Max(22.0, (h - 14.0) / 2.2);
 
-            DrawBar(_attitudeCanvas, pad, 8, colW, "||omega|| " + FormatDouble(wNorm, "F2") + "/5.50", wNorm / 5.5, _cyanBrush);
-            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8, colW, "ROLL wx " + FormatDouble(wx, "F2"), Math.Abs(wx) / 5.5, _emeraldBrush);
-            DrawBar(_attitudeCanvas, pad, 8 + step, colW, "PITCH wy " + FormatDouble(wy, "F2") + " (" + FormatDouble(pitchDeg, "F0") + " deg)", Math.Abs(wy) / 5.5, _amberBrush);
-            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8 + step, colW, "YAW wz " + FormatDouble(wz, "F2") + " | Z=" + FormatDouble(posZ, "F0") + " uu", Math.Abs(wz) / 5.5, _violetBrush);
+            DrawBar(_attitudeCanvas, pad, 8, colW, "||omega|| " + FormatDouble(wNorm, "F2") + "/5.50", wNorm / 5.5, isTherm ? ThermalBrush(wNorm / 5.5) : (isXray ? _xrayLineBrush : _cyanBrush));
+            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8, colW, "ROLL wx " + FormatDouble(wx, "F2"), Math.Abs(wx) / 5.5, isTherm ? ThermalBrush(Math.Abs(wx) / 5.5) : (isXray ? _xrayGlowBrush : _emeraldBrush));
+            DrawBar(_attitudeCanvas, pad, 8 + step, colW, "PITCH wy " + FormatDouble(wy, "F2") + " (" + FormatDouble(pitchDeg, "F0") + " deg)", Math.Abs(wy) / 5.5, isTherm ? ThermalBrush(Math.Abs(wy) / 5.5) : (isXray ? _xrayGlowBrush : _amberBrush));
+            DrawBar(_attitudeCanvas, pad * 2.0 + colW, 8 + step, colW, "YAW wz " + FormatDouble(wz, "F2") + " | Z=" + FormatDouble(posZ, "F0") + " uu", Math.Abs(wz) / 5.5, isTherm ? ThermalBrush(Math.Abs(wz) / 5.5) : (isXray ? _xrayGhostBrush : _violetBrush));
         }
 
         private void DrawScopeCanvas()
@@ -1908,6 +2302,8 @@ namespace RLDeltaDxHud
             double h = _scopeCanvas.ActualHeight;
             if (w < 60 || h < 50) return;
 
+            bool isTherm = (_hudStyle == "thermal");
+            bool isXray = (_hudStyle == "xray");
             double topPad = 20.0;
             double botPad = 12.0;
             double plotH = h - topPad - botPad;
@@ -1939,8 +2335,10 @@ namespace RLDeltaDxHud
             {
                 double xStart = 34.0;
                 double plotW = Math.Max(10.0, w - 42.0);
-                Polyline dtLine = new Polyline { Stroke = _amberBrush, StrokeThickness = 2.0 };
-                Polyline d1Line = new Polyline { Stroke = _cyanBrush, StrokeThickness = 1.8 };
+                Brush dtCol = isTherm ? _thermRed : (isXray ? _xrayGlowBrush : _amberBrush);
+                Brush d1Col = isTherm ? _thermCyan : (isXray ? _xrayLineBrush : _cyanBrush);
+                Polyline dtLine = new Polyline { Stroke = dtCol, StrokeThickness = 2.0 };
+                Polyline d1Line = new Polyline { Stroke = d1Col, StrokeThickness = 1.8 };
                 for (int i = 0; i < _dtHist.Count; i++)
                 {
                     double x = xStart + (i / (double)(_dtHist.Count - 1)) * plotW;
@@ -2096,6 +2494,8 @@ namespace RLDeltaDxHud
                 }
             }
 
+            ServicePointManager.DefaultConnectionLimit = 32;
+            ServicePointManager.Expect100Continue = false;
             RenderOptions.ProcessRenderMode = RenderMode.Default;
             Application app = new Application();
             HudWindow win = new HudWindow(url, startHud);

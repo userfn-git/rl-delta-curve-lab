@@ -20,6 +20,13 @@ end
 local curves = load_sibling("rl_curves")
 local rl_physics = load_sibling("rl_physics")
 local clamp = curves.clamp
+local abs = math.abs
+local exp = math.exp
+local sin = math.sin
+local cos = math.cos
+local max = math.max
+local deg = math.deg
+local pi = math.pi
 
 local M = {}
 
@@ -48,11 +55,11 @@ function M.default_newton_params()
 end
 
 function M.drag_force(v_si, rho, cd, area)
-    return 0.5 * rho * cd * area * v_si * math.abs(v_si)
+    return 0.5 * rho * cd * area * v_si * abs(v_si)
 end
 
 function M.drag_power(v_si, rho, cd, area)
-    local av = math.abs(v_si)
+    local av = abs(v_si)
     return 0.5 * rho * cd * area * av * av * av
 end
 
@@ -76,17 +83,17 @@ function M.step_newton_euler(state, input, params, dt)
     local cx2, cy2, cz2 = gyro_cross(wx0 + h * k1x, wy0 + h * k1y, wz0 + h * k1z, ix, iy, iz)
     local k2x, k2y, k2z = (tx - cx2) / ix, (ty - cy2) / iy, (tz - cz2) / iz
 
-    local wx = (u_roll ~= 0.0) and clamp(wx0 + dt * k2x, -lim, lim) or clamp(wx0 * math.exp(-zx * dt), -lim, lim)
-    local wy = (u_pitch ~= 0.0) and clamp(wy0 + dt * k2y, -lim, lim) or clamp(wy0 * math.exp(-zy * dt), -lim, lim)
-    local wz = (u_steer ~= 0.0) and clamp(wz0 + dt * k2z, -lim, lim) or clamp(wz0 * math.exp(-zz * dt), -lim, lim)
+    local wx = (u_roll ~= 0.0) and clamp(wx0 + dt * k2x, -lim, lim) or clamp(wx0 * exp(-zx * dt), -lim, lim)
+    local wy = (u_pitch ~= 0.0) and clamp(wy0 + dt * k2y, -lim, lim) or clamp(wy0 * exp(-zy * dt), -lim, lim)
+    local wz = (u_steer ~= 0.0) and clamp(wz0 + dt * k2z, -lim, lim) or clamp(wz0 * exp(-zz * dt), -lim, lim)
 
     local drag_f = M.drag_force(v_si, params.air_density or 0.0, params.drag_coeff or 0.0, params.frontal_area or 0.0)
     local drag_p = M.drag_power(v_si, params.air_density or 0.0, params.drag_coeff or 0.0, params.frontal_area or 0.0)
     local sign_v = (v_si > 0.0) and 1.0 or ((v_si < 0.0) and -1.0 or 0.0)
     local roll_f = (params.rolling_coeff or 0.0) * params.mass * (params.gravity or 0.0) * sign_v
     local net_f = f_drive - drag_f - roll_f
-    local v_side = math.abs(v_si * wz * (params.side_slip_scale or 0.0))
-    local denom = v_side + math.abs(v_si)
+    local v_side = abs(v_si * wz * (params.side_slip_scale or 0.0))
+    local denom = v_side + abs(v_si)
     local slip_ratio = (denom > 0.0) and (v_side / denom) or 0.0
     local linear_p = net_f * v_si
     local rot_p = (tx * wx) + (ty * wy) + (tz * wz)
@@ -112,11 +119,34 @@ end
 local Engine = {}
 Engine.__index = Engine
 
+local function make_no_dz_config(cfg)
+    return curves.default_config({
+        family = cfg.family,
+        deadzone = 0.0,
+        dodge_deadzone = cfg.dodge_deadzone,
+        deadzone_shape = cfg.deadzone_shape,
+        exponent = cfg.exponent,
+        s_blend = cfg.s_blend,
+        dual_knee_x = cfg.dual_knee_x,
+        dual_knee_y = cfg.dual_knee_y,
+        dual_inner_exp = cfg.dual_inner_exp,
+        dual_outer_exp = cfg.dual_outer_exp,
+        bezier_p1 = cfg.bezier_p1,
+        bezier_p2 = cfg.bezier_p2,
+        newton_knots = cfg.newton_knots,
+        exp_k = cfg.exp_k,
+        speed_coupling = cfg.speed_coupling,
+        reference_speed_uu = cfg.reference_speed_uu,
+        sensitivity = cfg.sensitivity,
+    })
+end
+
 function Engine.new(opts)
     opts = opts or {}
     local self = setmetatable({}, Engine)
     self.config = curves.default_config(opts.config)
-    self.tau_s = math.max(0.0, opts.tau_s or 0.0)
+    self._no_dz_config = make_no_dz_config(self.config)
+    self.tau_s = max(0.0, opts.tau_s or 0.0)
     self.use_lut = opts.use_lut and true or false
     self.newton_params = opts.newton_params or M.default_newton_params()
     self.rl_engine = rl_physics.RLPhysicsEngine.new(opts.rl_params)
@@ -160,6 +190,7 @@ function Engine:update_config(patch)
     end
     if dirty then
         self.config = curves.default_config(merged)
+        self._no_dz_config = make_no_dz_config(self.config)
         self.lut = curves.compile_lut(self.config, self.lut.size)
     end
     return self.lut
@@ -176,11 +207,7 @@ function Engine:step(sample, dt_s)
     if self.use_lut and cfg.family ~= "speed_exp" then
         if cfg.deadzone_shape == "circle" then
             local dx, dy = curves.apply_deadzone_2d(rx, ry, cfg.deadzone, "circle")
-            local no_dz = curves.default_config({
-                family = cfg.family, deadzone = 0.0, exponent = cfg.exponent,
-                exp_k = cfg.exp_k, speed_coupling = cfg.speed_coupling, sensitivity = cfg.sensitivity,
-            })
-            c_steer, c_pitch = curves.evaluate_stick_2d(dx, dy, no_dz, v_eval)
+            c_steer, c_pitch = curves.evaluate_stick_2d(dx, dy, self._no_dz_config, v_eval)
         else
             c_steer = curves.sample_lut(self.lut.values, rx)
             c_pitch = curves.sample_lut(self.lut.values, ry)
@@ -191,7 +218,7 @@ function Engine:step(sample, dt_s)
         c_roll = curves.evaluate_curve_1d(rr, cfg, v_eval)
     end
 
-    local alpha = (self.tau_s <= 0.0) and 1.0 or (1.0 - math.exp(-dt / self.tau_s))
+    local alpha = (self.tau_s <= 0.0) and 1.0 or (1.0 - exp(-dt / self.tau_s))
     local s_steer = self._prev_steer + alpha * (c_steer - self._prev_steer)
     local s_pitch = self._prev_pitch + alpha * (c_pitch - self._prev_pitch)
     local s_roll = self._prev_roll + alpha * (c_roll - self._prev_roll)

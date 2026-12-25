@@ -1,4 +1,4 @@
-"""Rocket League Response-Curve, RL Physics, Pure Lua 5.4 / LuaJIT Engine, Diagnostics, TAInput.ini Sync & Replay Lab (v2.2.0, passive, zero-Admin)."""
+"""Rocket League Response-Curve, RL Physics, 4-Layer DB/4-Bridge Trunk, Rules, Stream Algorithms, DI & Passive ML Lab (v2.2.1, passive, zero-Admin)."""
 
 from .curves import (
     RL_CURVATURE_KNOTS,
@@ -12,17 +12,34 @@ from .curves import (
     eval_exponential,
     eval_newton_polynomial,
     eval_speed_exp,
+    evaluate_axes_3d,
     evaluate_curve_1d,
     evaluate_stick_2d,
     newton_divided_differences,
     speedflip_cone_status,
+    speedflip_cone_values,
     steering_curvature,
     supersonic_ratio,
     torque_leakage_pct,
     turning_radius_uu,
 )
+from .data_layers import (
+    DataLayerManager,
+    L1RamBridge,
+    L2JsonlBridge,
+    L3SqliteBridge,
+    L4AnalyticsBridge,
+    MainTrunkBridge,
+)
+from .di_pipeline import (
+    QuadBindingProfile,
+    ServiceContainer,
+    SyntheticSignalInjector,
+    TelemetryHookPipeline,
+)
 from .diagnostics import DiagnosticEvent, MistakeDiagnosticsEngine, SessionActionRecorder
 from .lut_compiler import LUT_SIZE, CompiledLUT, compile_lut, export_lut_bundle, sample_lut
+from .ml_advisor import PassiveMLAdvisor
 from .newton_euler import (
     NewtonEulerParams,
     NewtonEulerSolver,
@@ -40,6 +57,13 @@ from .rl_physics import (
     exact_linear_damped_step,
     rl_throttle_accel,
 )
+from .runtime_rules import RuntimeRulesConfig, RuntimeRulesEngine
+from .stream_algorithms import (
+    BoundedJitterBuffer,
+    IngressFilterAlgorithm,
+    InterfacePacingSuite,
+    TokenBucketEgressShaper,
+)
 from .tainput_sync import (
     TAInputProfile,
     TAInputSyncWatcher,
@@ -48,11 +72,28 @@ from .tainput_sync import (
 )
 from .telemetry_bridge import TelemetryBridge
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 
 __all__ = [
+    "BoundedJitterBuffer",
+    "DataLayerManager",
+    "IngressFilterAlgorithm",
+    "InterfacePacingSuite",
+    "L1RamBridge",
+    "L2JsonlBridge",
+    "L3SqliteBridge",
+    "L4AnalyticsBridge",
     "LUT_SIZE",
+    "MainTrunkBridge",
+    "PassiveMLAdvisor",
+    "QuadBindingProfile",
     "RL_CURVATURE_KNOTS",
+    "RuntimeRulesConfig",
+    "RuntimeRulesEngine",
+    "ServiceContainer",
+    "SyntheticSignalInjector",
+    "TelemetryHookPipeline",
+    "TokenBucketEgressShaper",
     "VALID_CURVE_FAMILIES",
     "CompiledLUT",
     "CurveConfig",
@@ -81,6 +122,7 @@ __all__ = [
     "eval_exponential",
     "eval_newton_polynomial",
     "eval_speed_exp",
+    "evaluate_axes_3d",
     "evaluate_curve_1d",
     "evaluate_stick_2d",
     "exact_linear_damped_step",
@@ -93,6 +135,7 @@ __all__ = [
     "rl_throttle_accel",
     "sample_lut",
     "speedflip_cone_status",
+    "speedflip_cone_values",
     "steering_curvature",
     "supersonic_ratio",
     "terminal_velocity",

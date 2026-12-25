@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import math
+
+_exp = math.exp
 
 
 def aerodynamic_drag_force(
@@ -44,7 +46,7 @@ def terminal_velocity(
     return math.sqrt((2.0 * f) / denom)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NewtonEulerParams:
     """Symbolic rigid-body & aerodynamic parameters (zero constants hardcoded in equations)."""
 
@@ -106,9 +108,9 @@ class NewtonEulerParams:
     def to_dict(self) -> dict:
         return {
             "mass": self.mass,
-            "inertia": list(self.inertia),
-            "torque_gain": list(self.torque_gain),
-            "damping": list(self.damping),
+            "inertia": [self.inertia[0], self.inertia[1], self.inertia[2]],
+            "torque_gain": [self.torque_gain[0], self.torque_gain[1], self.torque_gain[2]],
+            "damping": [self.damping[0], self.damping[1], self.damping[2]],
             "max_omega": self.max_omega,
             "side_slip_scale": self.side_slip_scale,
             "air_density": self.air_density,
@@ -120,7 +122,7 @@ class NewtonEulerParams:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NewtonEulerState:
     """Instantaneous rotational, aerodynamic, and mechanical power state snapshot."""
 
@@ -146,7 +148,28 @@ class NewtonEulerState:
     rotational_power_w: float = 0.0
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {
+            "wx": self.wx,
+            "wy": self.wy,
+            "wz": self.wz,
+            "tau_x": self.tau_x,
+            "tau_y": self.tau_y,
+            "tau_z": self.tau_z,
+            "gyro_x": self.gyro_x,
+            "gyro_y": self.gyro_y,
+            "gyro_z": self.gyro_z,
+            "linear_momentum": self.linear_momentum,
+            "lateral_speed": self.lateral_speed,
+            "slip_ratio": self.slip_ratio,
+            "mechanical_power": self.mechanical_power,
+            "drag_force_n": self.drag_force_n,
+            "rolling_force_n": self.rolling_force_n,
+            "net_force_n": self.net_force_n,
+            "accel_linear": self.accel_linear,
+            "drag_power_w": self.drag_power_w,
+            "linear_power_w": self.linear_power_w,
+            "rotational_power_w": self.rotational_power_w,
+        }
 
 
 def _clamp_sym(v: float, limit: float) -> float:
@@ -177,11 +200,25 @@ class NewtonEulerSolver:
     """RK2 symbolic Newton-Euler solver with aero drag, rolling resistance, and power balance."""
 
     def __init__(self, params: NewtonEulerParams | None = None) -> None:
-        self.params = params if params is not None else NewtonEulerParams.default_preset()
+        p = params if params is not None else NewtonEulerParams.default_preset()
+        self.params = p
+        self._ix, self._iy, self._iz = p.inertia
+        self._inv_ix = 1.0 / self._ix
+        self._inv_iy = 1.0 / self._iy
+        self._inv_iz = 1.0 / self._iz
+        self._gx, self._gy, self._gz = p.torque_gain
+        self._zx, self._zy, self._zz = p.damping
+        self._lim = p.max_omega
+        self._mass = p.mass
+        self._inv_mass = 1.0 / p.mass
+        self._unit_scale = p.unit_scale
+        self._side_slip_scale = p.side_slip_scale
+        self._aero_k = 0.5 * p.air_density * p.drag_coeff * p.frontal_area
+        self._roll_f_mag = p.rolling_coeff * p.mass * p.gravity
         self.state = NewtonEulerState()
 
     def reset(self, wx: float = 0.0, wy: float = 0.0, wz: float = 0.0) -> None:
-        lim = self.params.max_omega
+        lim = self._lim
         self.state = NewtonEulerState(
             wx=_clamp_sym(float(wx), lim),
             wy=_clamp_sym(float(wy), lim),
@@ -197,12 +234,14 @@ class NewtonEulerSolver:
         ty: float,
         tz: float,
     ) -> tuple[float, float, float, float, float, float]:
-        ix, iy, iz = self.params.inertia
-        gx, gy, gz = _gyro_cross(wx, wy, wz, ix, iy, iz)
+        ix, iy, iz = self._ix, self._iy, self._iz
+        gx = wy * (iz * wz) - wz * (iy * wy)
+        gy = wz * (ix * wx) - wx * (iz * wz)
+        gz = wx * (iy * wy) - wy * (ix * wx)
         return (
-            (tx - gx) / ix,
-            (ty - gy) / iy,
-            (tz - gz) / iz,
+            (tx - gx) * self._inv_ix,
+            (ty - gy) * self._inv_iy,
+            (tz - gz) * self._inv_iz,
             gx,
             gy,
             gz,
@@ -218,100 +257,120 @@ class NewtonEulerSolver:
         dt_s: float,
     ) -> NewtonEulerState:
         """Advance angular, aerodynamic drag, rolling resistance, and power over step dt_s."""
-        dt = float(dt_s)
-        if dt <= 0.0:
+        if dt_s <= 0.0:
             return self.state
 
-        gx_gain, gy_gain, gz_gain = self.params.torque_gain
-        zx, zy, zz = self.params.damping
-        lim = self.params.max_omega
+        ix = self._ix
+        iy = self._iy
+        iz = self._iz
+        inv_ix = self._inv_ix
+        inv_iy = self._inv_iy
+        inv_iz = self._inv_iz
+        lim = self._lim
 
-        u_roll = float(roll)
-        u_pitch = float(pitch)
-        u_steer = float(steer)
+        tx = self._gx * roll
+        ty = self._gy * pitch
+        tz = self._gz * steer
 
-        tx = gx_gain * u_roll
-        ty = gy_gain * u_pitch
-        tz = gz_gain * u_steer
+        st = self.state
+        wx0 = st.wx
+        wy0 = st.wy
+        wz0 = st.wz
 
-        wx0, wy0, wz0 = self.state.wx, self.state.wy, self.state.wz
+        # Stage 1 (RK2 midpoint)
+        iy_wy1 = iy * wy0
+        iz_wz1 = iz * wz0
+        ix_wx1 = ix * wx0
+        gyro_x = wy0 * iz_wz1 - wz0 * iy_wy1
+        gyro_y = wz0 * ix_wx1 - wx0 * iz_wz1
+        gyro_z = wx0 * iy_wy1 - wy0 * ix_wx1
 
-        # Stage 1 & Stage 2 (RK2 midpoint) for driven axes: I * d(omega)/dt = tau - omega x (I * omega)
-        k1x, k1y, k1z, gyro_x, gyro_y, gyro_z = self._angular_accel(wx0, wy0, wz0, tx, ty, tz)
-        half_dt = 0.5 * dt
-        k2x, k2y, k2z, _, _, _ = self._angular_accel(
-            wx0 + half_dt * k1x,
-            wy0 + half_dt * k1y,
-            wz0 + half_dt * k1z,
-            tx,
-            ty,
-            tz,
-        )
+        half_dt = 0.5 * dt_s
+        mwx = wx0 + half_dt * ((tx - gyro_x) * inv_ix)
+        mwy = wy0 + half_dt * ((ty - gyro_y) * inv_iy)
+        mwz = wz0 + half_dt * ((tz - gyro_z) * inv_iz)
+
+        # Stage 2 (RK2 midpoint)
+        iy_wy2 = iy * mwy
+        iz_wz2 = iz * mwz
+        ix_wx2 = ix * mwx
+        k2x = (tx - (mwy * iz_wz2 - mwz * iy_wy2)) * inv_ix
+        k2y = (ty - (mwz * ix_wx2 - mwx * iz_wz2)) * inv_iy
+        k2z = (tz - (mwx * iy_wy2 - mwy * ix_wx2)) * inv_iz
 
         # Exact dt-invariant exponential damping on zero-torque axes
-        if u_roll != 0.0:
-            wx = _clamp_sym(wx0 + dt * k2x, lim)
+        if roll != 0.0:
+            wx = wx0 + dt_s * k2x
         else:
-            wx = _clamp_sym(wx0 * math.exp(-zx * dt), lim)
+            wx = wx0 * _exp(-self._zx * dt_s)
+        if wx < -lim:
+            wx = -lim
+        elif wx > lim:
+            wx = lim
 
-        if u_pitch != 0.0:
-            wy = _clamp_sym(wy0 + dt * k2y, lim)
+        if pitch != 0.0:
+            wy = wy0 + dt_s * k2y
         else:
-            wy = _clamp_sym(wy0 * math.exp(-zy * dt), lim)
+            wy = wy0 * _exp(-self._zy * dt_s)
+        if wy < -lim:
+            wy = -lim
+        elif wy > lim:
+            wy = lim
 
-        if u_steer != 0.0:
-            wz = _clamp_sym(wz0 + dt * k2z, lim)
+        if steer != 0.0:
+            wz = wz0 + dt_s * k2z
         else:
-            wz = _clamp_sym(wz0 * math.exp(-zz * dt), lim)
+            wz = wz0 * _exp(-self._zz * dt_s)
+        if wz < -lim:
+            wz = -lim
+        elif wz > lim:
+            wz = lim
 
-        # Linear Newtonian force & power balance in SI units (v_si = speed_uu * unit_scale)
-        v_si = float(speed_uu) * self.params.unit_scale
-        drag_force = aerodynamic_drag_force(
-            v_si,
-            self.params.air_density,
-            self.params.drag_coeff,
-            self.params.frontal_area,
-        )
-        drag_power = aerodynamic_drag_power(
-            v_si,
-            self.params.air_density,
-            self.params.drag_coeff,
-            self.params.frontal_area,
-        )
-        sign_v = 1.0 if v_si > 0.0 else (-1.0 if v_si < 0.0 else 0.0)
-        roll_force = self.params.rolling_coeff * self.params.mass * self.params.gravity * sign_v
-        net_force = float(force_net) - drag_force - roll_force
-        accel_linear = net_force / self.params.mass
+        # Linear Newtonian force & power balance in SI units
+        v_si = speed_uu * self._unit_scale
+        av = -v_si if v_si < 0.0 else v_si
+        aero_k = self._aero_k
+        drag_force = aero_k * v_si * av
+        drag_power = aero_k * (av * av * av)
+        if v_si > 0.0:
+            roll_force = self._roll_f_mag
+        elif v_si < 0.0:
+            roll_force = -self._roll_f_mag
+        else:
+            roll_force = 0.0
+        net_force = force_net - drag_force - roll_force
+        accel_linear = net_force * self._inv_mass
 
-        linear_momentum = self.params.mass * v_si
-        lateral_speed = abs(v_si * wz * self.params.side_slip_scale)
-        denom = lateral_speed + abs(v_si)
+        linear_momentum = self._mass * v_si
+        lat_raw = v_si * wz * self._side_slip_scale
+        lateral_speed = -lat_raw if lat_raw < 0.0 else lat_raw
+        denom = lateral_speed + av
         slip_ratio = (lateral_speed / denom) if denom > 0.0 else 0.0
 
         linear_power = net_force * v_si
         rotational_power = (tx * wx) + (ty * wy) + (tz * wz)
-        mechanical_power = linear_power + rotational_power
 
-        self.state = NewtonEulerState(
-            wx=wx,
-            wy=wy,
-            wz=wz,
-            tau_x=tx,
-            tau_y=ty,
-            tau_z=tz,
-            gyro_x=gyro_x,
-            gyro_y=gyro_y,
-            gyro_z=gyro_z,
-            linear_momentum=linear_momentum,
-            lateral_speed=lateral_speed,
-            slip_ratio=slip_ratio,
-            mechanical_power=mechanical_power,
-            drag_force_n=drag_force,
-            rolling_force_n=roll_force,
-            net_force_n=net_force,
-            accel_linear=accel_linear,
-            drag_power_w=drag_power,
-            linear_power_w=linear_power,
-            rotational_power_w=rotational_power,
+        new_state = NewtonEulerState(
+            wx,
+            wy,
+            wz,
+            tx,
+            ty,
+            tz,
+            gyro_x,
+            gyro_y,
+            gyro_z,
+            linear_momentum,
+            lateral_speed,
+            slip_ratio,
+            linear_power + rotational_power,
+            drag_force,
+            roll_force,
+            net_force,
+            accel_linear,
+            drag_power,
+            linear_power,
+            rotational_power,
         )
-        return self.state
+        self.state = new_state
+        return new_state

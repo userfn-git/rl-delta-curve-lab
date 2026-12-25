@@ -1,4 +1,4 @@
--- Comprehensive pure Lua test, parity & 20,000-tick benchmark suite for RL Delta-Curve Lab v2.2.0.
+-- Comprehensive pure Lua test, parity & 20,000-tick benchmark suite for RL Delta-Curve Lab v2.2.1.
 
 local function script_dir()
     local info = debug.getinfo(1, "S")

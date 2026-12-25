@@ -105,11 +105,60 @@ def _bench_dt_invariance() -> dict[str, float]:
     }
 
 
+def _bench_v221_live_pipeline(ticks: int) -> dict[str, float]:
+    """Measure v2.2.1 full live tick pipeline: engine + diagnostics + ML advisor + L1/L4 ingest."""
+    import tempfile
+    from .data_layers import DataLayerManager
+    from .diagnostics import MistakeDiagnosticsEngine
+    from .ml_advisor import PassiveMLAdvisor
+
+    cfg = CurveConfig(family="speed_exp", deadzone=0.05, exp_k=2.5, speed_coupling=2.5)
+    eng = DeltaCurveEngine(config=cfg, tau_s=0.0, use_lut=False)
+    diag = MistakeDiagnosticsEngine()
+    ml = PassiveMLAdvisor()
+    dt = 1.0 / 240.0
+    acc = 0.0
+    with tempfile.TemporaryDirectory() as tmp:
+        dl = DataLayerManager(logs_dir=tmp + "/logs", exports_dir=tmp + "/exports")
+        t0 = time.perf_counter_ns()
+        for i in range(ticks):
+            phase = (i % 480) / 480.0
+            rx = math.sin(phase * 2.0 * math.pi)
+            ry = math.cos(phase * 2.0 * math.pi)
+            tel = eng.step(
+                raw_steer=rx,
+                raw_pitch=ry,
+                raw_roll=0.35 * rx,
+                speed_uu=1200.0 + 1000.0 * phase,
+                dt_override_s=dt,
+                throttle=1.0,
+                boost=(phase > 0.3 and phase < 0.7),
+                jump=(i % 480 == 60),
+                airborne=(phase > 0.15 and phase < 0.65),
+                integrate_speed=False,
+            )
+            td = tel.to_dict()
+            evs = diag.analyze_tick(td, raw_boost=(phase > 0.3 and phase < 0.7), deadzone=0.05, target_hz=240)
+            dl.ingest_tick(td, evs, mode="sim", curve_family="speed_exp", maneuver="speedflip", target_hz=240)
+            ml.observe_tick(td, deadzone=0.05, current_k=2.5, current_kv=2.5, active_maneuver="speedflip")
+            acc += tel.rl_omega_norm + tel.drag_force_n + tel.effective_exp_k
+        elapsed_s = (time.perf_counter_ns() - t0) * 1e-9
+    us_per_tick = (elapsed_s * 1_000_000.0) / float(ticks)
+    return {
+        "ticks": ticks,
+        "elapsed_s": round(elapsed_s, 4),
+        "us_per_tick": round(us_per_tick, 3),
+        "max_hz": round(1_000_000.0 / us_per_tick, 0) if us_per_tick > 0 else 0.0,
+        "checksum": round(acc, 4),
+    }
+
+
 def run_benchmark(ticks: int = 20_000) -> dict[str, Any]:
-    """Execute full measured v1.2.0 vs v2.0.0 benchmark suite."""
+    """Execute full measured v1.2.0 vs v2.0.0 vs v2.2.1 benchmark suite."""
     v12 = _bench_v12_baseline(ticks)
     v20_direct = _bench_v20_engine(ticks, family="speed_exp", use_lut=False)
     v20_lut = _bench_v20_engine(ticks, family="exponential", use_lut=True)
+    v221_pipe = _bench_v221_live_pipeline(ticks)
 
     lut_errors: dict[str, float] = {}
     for fam in ("power", "exponential", "speed_exp", "newton_poly"):
@@ -124,6 +173,7 @@ def run_benchmark(ticks: int = 20_000) -> dict[str, Any]:
         "v1_2_baseline_power_newton": v12,
         "v2_0_direct_speed_exp_full_rl": v20_direct,
         "v2_0_lut4096_exp_full_rl": v20_lut,
+        "v2_2_1_live_tick_pipeline": v221_pipe,
         "lut_4096_max_abs_error": lut_errors,
         "dt_invariance_60_to_1000hz": dt_inv,
     }
@@ -138,6 +188,7 @@ def main() -> int:
         ("v1.2.0 Baseline (`power` + Newton-Euler)", "v1_2_baseline_power_newton"),
         ("v2.0.0 Direct (`speed_exp` + Full RL Physics)", "v2_0_direct_speed_exp_full_rl"),
         ("v2.0.0 4096-LUT (`exponential` + Full RL Physics)", "v2_0_lut4096_exp_full_rl"),
+        ("v2.2.1 Live Pipeline (Engine + Diag + ML + 4-Layer)", "v2_2_1_live_tick_pipeline"),
     ):
         row = report[key]
         pct = (row["us_per_tick"] / 4166.67) * 100.0

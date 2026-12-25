@@ -3,6 +3,15 @@
 
 local M = {}
 
+local abs = math.abs
+local sqrt = math.sqrt
+local exp = math.exp
+local sin = math.sin
+local cos = math.cos
+local min = math.min
+local max = math.max
+local pi = math.pi
+
 local function clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
