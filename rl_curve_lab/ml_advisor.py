@@ -25,16 +25,21 @@ TRACKED_SKILLS: tuple[str, ...] = (
 )
 
 
+_MANEUVER_PROTOTYPES_NORMED: tuple[tuple[str, float, float, float, float, float, float, float], ...] = tuple(
+    (
+        name,
+        p[0], p[1], p[2], p[3], p[4], p[5],
+        math.sqrt(p[0]*p[0] + p[1]*p[1] + p[2]*p[2] + p[3]*p[3] + p[4]*p[4] + p[5]*p[5]),
+    )
+    for name, p in _MANEUVER_PROTOTYPES.items()
+)
+
 def _cosine_sim(a: tuple[float, ...], b: tuple[float, ...]) -> float:
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for i in range(6):
-        av = a[i]
-        bv = b[i]
-        dot += av * bv
-        na += av * av
-        nb += bv * bv
+    a0, a1, a2, a3, a4, a5 = a
+    b0, b1, b2, b3, b4, b5 = b
+    dot = a0*b0 + a1*b1 + a2*b2 + a3*b3 + a4*b4 + a5*b5
+    na = a0*a0 + a1*a1 + a2*a2 + a3*a3 + a4*a4 + a5*a5
+    nb = b0*b0 + b1*b1 + b2*b2 + b3*b3 + b4*b4 + b5*b5
     denom = math.sqrt(na * nb)
     return (dot / denom) if denom > 1e-9 else 0.0
 
@@ -247,14 +252,23 @@ class PassiveMLAdvisor:
                 best_name = "idle"
                 best_sim = 1.0
             else:
-                vec = (raw_s, raw_p, raw_r, spd_n, om_n, air_f)
                 best_name = "idle"
                 best_sim = -2.0
-                for name, proto in _MANEUVER_PROTOTYPES.items():
-                    sim = _cosine_sim(vec, proto)
-                    if sim > best_sim:
-                        best_sim = sim
-                        best_name = name
+                a_norm = math.sqrt(
+                    raw_s*raw_s + raw_p*raw_p + raw_r*raw_r
+                    + spd_n*spd_n + om_n*om_n + air_f*air_f
+                )
+                if a_norm > 1e-9:
+                    inv_a = 1.0 / a_norm
+                    for name, b0, b1, b2, b3, b4, b5, b_norm in _MANEUVER_PROTOTYPES_NORMED:
+                        if b_norm > 1e-9:
+                            sim = (
+                                raw_s*b0 + raw_p*b1 + raw_r*b2
+                                + spd_n*b3 + om_n*b4 + air_f*b5
+                            ) * (inv_a / b_norm)
+                            if sim > best_sim:
+                                best_sim = sim
+                                best_name = name
             self._predicted = best_name
             self._confidence = max(0.0, min(1.0, best_sim))
 

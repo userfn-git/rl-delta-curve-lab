@@ -41,19 +41,17 @@ def sample_lut(values: Sequence[float], x: float) -> float:
     n = len(values)
     if n == 0:
         return 0.0
-    if n == 1:
-        return float(values[0])
-    if x <= -1.0:
-        return float(values[0])
+    if n == 1 or x <= -1.0:
+        return values[0]
+    last = n - 1
     if x >= 1.0:
-        return float(values[-1])
-    pos = ((x + 1.0) * 0.5) * (n - 1)
+        return values[last]
+    pos = (x + 1.0) * 0.5 * last
     idx = int(pos)
-    if idx >= n - 1:
-        return float(values[-1])
-    frac = pos - idx
-    v0 = float(values[idx])
-    return v0 + frac * (float(values[idx + 1]) - v0)
+    if idx >= last:
+        return values[last]
+    v0 = values[idx]
+    return v0 + (pos - idx) * (values[idx + 1] - v0)
 
 
 def compile_lut(cfg: CurveConfig, size: int = LUT_SIZE) -> CompiledLUT:

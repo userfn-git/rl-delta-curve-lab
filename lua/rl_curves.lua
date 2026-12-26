@@ -93,7 +93,7 @@ end
 function M.apply_deadzone_1d(x, deadzone)
     local xc = clamp(x, -1.0, 1.0)
     local d = clamp(deadzone, 0.0, 0.9)
-    local ax = math.abs(xc)
+    local ax = abs(xc)
     if ax <= d then return 0.0 end
     return copysign((ax - d) / (1.0 - d), xc)
 end
@@ -103,9 +103,9 @@ function M.apply_deadzone_2d(x, y, deadzone, shape)
     local yc = clamp(y, -1.0, 1.0)
     local d = clamp(deadzone, 0.0, 0.9)
     if shape == "circle" then
-        local mag = math.sqrt(xc * xc + yc * yc)
+        local mag = sqrt(xc * xc + yc * yc)
         if mag <= d then return 0.0, 0.0 end
-        local scaled = math.min(1.0, (mag - d) / (1.0 - d))
+        local scaled = min(1.0, (mag - d) / (1.0 - d))
         local factor = scaled / mag
         return clamp(xc * factor, -1.0, 1.0), clamp(yc * factor, -1.0, 1.0)
     end
@@ -117,10 +117,10 @@ function M.eval_exponential(a, k)
     if ac <= 0.0 then return 0.0 end
     if ac >= 1.0 then return 1.0 end
     local kf = clamp(k, -8.0, 8.0)
-    if math.abs(kf) < 1e-6 then
+    if abs(kf) < 1e-6 then
         return clamp(ac * (1.0 + 0.5 * kf * (ac - 1.0)), 0.0, 1.0)
     end
-    return clamp((math.exp(kf * ac) - 1.0) / (math.exp(kf) - 1.0), 0.0, 1.0)
+    return clamp((exp(kf * ac) - 1.0) / (exp(kf) - 1.0), 0.0, 1.0)
 end
 
 function M.effective_speed_exp_k(speed_uu, k_base, k_speed, max_speed_uu)
@@ -226,14 +226,14 @@ end
 function M.evaluate_curve_1d(raw_x, cfg, speed_uu)
     local dz = M.apply_deadzone_1d(raw_x, cfg.deadzone)
     if dz == 0.0 then return 0.0 end
-    local mag = eval_normalized_magnitude(math.abs(dz), cfg, speed_uu)
+    local mag = eval_normalized_magnitude(abs(dz), cfg, speed_uu)
     return clamp(copysign(mag * cfg.sensitivity, dz), -1.0, 1.0)
 end
 
 function M.evaluate_stick_2d(raw_x, raw_y, cfg, speed_uu)
     local dx, dy = M.apply_deadzone_2d(raw_x, raw_y, cfg.deadzone, cfg.deadzone_shape)
-    local cx = (dx == 0.0) and 0.0 or clamp(copysign(eval_normalized_magnitude(math.abs(dx), cfg, speed_uu) * cfg.sensitivity, dx), -1.0, 1.0)
-    local cy = (dy == 0.0) and 0.0 or clamp(copysign(eval_normalized_magnitude(math.abs(dy), cfg, speed_uu) * cfg.sensitivity, dy), -1.0, 1.0)
+    local cx = (dx == 0.0) and 0.0 or clamp(copysign(eval_normalized_magnitude(abs(dx), cfg, speed_uu) * cfg.sensitivity, dx), -1.0, 1.0)
+    local cy = (dy == 0.0) and 0.0 or clamp(copysign(eval_normalized_magnitude(abs(dy), cfg, speed_uu) * cfg.sensitivity, dy), -1.0, 1.0)
     return cx, cy
 end
 
@@ -244,7 +244,7 @@ function M.sample_lut(lut, x)
     if x <= -1.0 then return lut[1] end
     if x >= 1.0 then return lut[n] end
     local pos = ((x + 1.0) * 0.5) * (n - 1) + 1.0
-    local idx = math.floor(pos)
+    local idx = floor(pos)
     local frac = pos - idx
     local v0 = lut[idx]
     local v1 = lut[idx + 1]
@@ -264,7 +264,7 @@ function M.compile_lut(cfg, size)
         local xm = -1.0 + (2.0 * (i + 0.5)) / denom
         local exact = M.evaluate_curve_1d(xm, cfg)
         local approx = M.sample_lut(values, xm)
-        local err = math.abs(exact - approx)
+        local err = abs(exact - approx)
         if err > max_err then max_err = err end
     end
     return {
@@ -298,16 +298,16 @@ function M.supersonic_ratio(speed_uu)
 end
 
 function M.torque_leakage_pct(steer, pitch, roll)
-    local planar = math.sqrt(steer * steer + pitch * pitch)
-    local abs_roll = math.abs(roll)
+    local planar = sqrt(steer * steer + pitch * pitch)
+    local abs_roll = abs(roll)
     local denom = planar + abs_roll
     if denom <= 0.0 then return 0.0 end
     return (abs_roll / denom) * 100.0
 end
 
 function M.speedflip_cone_status(steer, pitch, dodge_deadzone)
-    local mag = math.sqrt(steer * steer + pitch * pitch)
-    local angle_deg = (mag > 1e-9) and math.abs(math.deg(atan2_fn(steer, pitch))) or 0.0
+    local mag = sqrt(steer * steer + pitch * pitch)
+    local angle_deg = (mag > 1e-9) and abs(deg(atan2_fn(steer, pitch))) or 0.0
     local in_cone = (mag >= dodge_deadzone) and (angle_deg >= 30.0) and (angle_deg <= 42.0)
     return {
         angle_deg = angle_deg,

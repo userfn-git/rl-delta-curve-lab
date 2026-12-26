@@ -109,19 +109,24 @@ Every input tick evaluates:
 
 ---
 
-## Windows 11 Zero-Admin Quick Start (`G:\userfn-git\repos\rl-delta-curve-lab`)
+## Windows 11 Zero-Admin Quick Start
 
+Requires **Git** and **real Python 3.10+** (not the Microsoft Store `WindowsApps` stub).
+
+### Fresh Install (Clone + Launch)
 ```powershell
-# Update existing install
+$RepoDir = "G:\userfn-git\repos\rl-delta-curve-lab"
+if (-not (Test-Path -LiteralPath $RepoDir)) {
+    git clone https://github.com/userfn-git/rl-delta-curve-lab.git $RepoDir
+}
+Set-Location -LiteralPath $RepoDir
 git pull origin release/v1.0.0
-
-# Launch DirectX GPU Cockpit + Console-First Web Scope (auto-checks/repairs .venv)
 powershell -ExecutionPolicy Bypass -File .\bootstrap_windows.ps1 -Ui both -Mode live
 ```
 
-Or deploy from the single-file self-extracting SHA-256 verified bundle:
-
+### Already Cloned (Single-File Bundle)
 ```powershell
+Set-Location -LiteralPath "G:\userfn-git\repos\rl-delta-curve-lab"
 powershell -ExecutionPolicy Bypass -File .\dist\RL-Delta-Curve-Lab-Setup.ps1 -Ui dx -Mode live
 ```
 

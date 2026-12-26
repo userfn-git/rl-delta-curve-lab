@@ -87,8 +87,9 @@ function M.step_newton_euler(state, input, params, dt)
     local wy = (u_pitch ~= 0.0) and clamp(wy0 + dt * k2y, -lim, lim) or clamp(wy0 * exp(-zy * dt), -lim, lim)
     local wz = (u_steer ~= 0.0) and clamp(wz0 + dt * k2z, -lim, lim) or clamp(wz0 * exp(-zz * dt), -lim, lim)
 
-    local drag_f = M.drag_force(v_si, params.air_density or 0.0, params.drag_coeff or 0.0, params.frontal_area or 0.0)
-    local drag_p = M.drag_power(v_si, params.air_density or 0.0, params.drag_coeff or 0.0, params.frontal_area or 0.0)
+    local drag_k = 0.5 * (params.air_density or 0.0) * (params.drag_coeff or 0.0) * (params.frontal_area or 0.0)
+    local drag_f = drag_k * v_si * abs(v_si)
+    local drag_p = abs(drag_f * v_si)
     local sign_v = (v_si > 0.0) and 1.0 or ((v_si < 0.0) and -1.0 or 0.0)
     local roll_f = (params.rolling_coeff or 0.0) * params.mass * (params.gravity or 0.0) * sign_v
     local net_f = f_drive - drag_f - roll_f
@@ -246,9 +247,9 @@ function Engine:step(sample, dt_s)
     local radius = 1.0 / kappa
     local yaw_rate = v * kappa * s_steer
     local mid_h = self._heading_rad + 0.5 * yaw_rate * dt
-    self._pos_x_uu = self._pos_x_uu + v * math.cos(mid_h) * dt
-    self._pos_y_uu = self._pos_y_uu + v * math.sin(mid_h) * dt
-    self._heading_rad = ((self._heading_rad + yaw_rate * dt + math.pi) % (2.0 * math.pi)) - math.pi
+    self._pos_x_uu = self._pos_x_uu + v * cos(mid_h) * dt
+    self._pos_y_uu = self._pos_y_uu + v * sin(mid_h) * dt
+    self._heading_rad = ((self._heading_rad + yaw_rate * dt + pi) % (2.0 * pi)) - pi
 
     local force_net = self.newton_params.mass * (((v - self._prev_speed_uu) * self.newton_params.unit_scale) / dt)
     self._prev_speed_uu = v
@@ -284,7 +285,7 @@ function Engine:step(sample, dt_s)
         speed_uu = v,
         turn_radius_uu = radius,
         supersonic_ratio = sup,
-        friction_bleed = (math.abs(s_steer) > 0.8) and (sup > 0.5),
+        friction_bleed = (abs(s_steer) > 0.8) and (sup > 0.5),
         torque_leakage_pct = curves.torque_leakage_pct(s_steer, s_pitch, s_roll),
         speedflip_angle_deg = cone.angle_deg,
         speedflip_in_cone = cone.in_cone,
@@ -300,7 +301,7 @@ function Engine:step(sample, dt_s)
         rl_air_wy = rl_st.wy,
         rl_air_wz = rl_st.wz,
         rl_omega_norm = rl_st.omega_norm,
-        rl_pitch_angle_deg = math.deg(rl_st.pitch_angle_rad),
+        rl_pitch_angle_deg = deg(rl_st.pitch_angle_rad),
         rl_pos_z = rl_st.pos_z_uu,
         rl_vel_z = rl_st.vel_z_uu,
         rl_grounded = rl_st.grounded,
@@ -321,8 +322,8 @@ function M.benchmark(ticks, family, use_lut)
     local t0 = os.clock()
     for i = 0, n - 1 do
         local phase = (i % 480) / 480.0
-        local rx = math.sin(phase * 2.0 * math.pi)
-        local ry = math.cos(phase * 2.0 * math.pi)
+        local rx = sin(phase * 2.0 * pi)
+        local ry = cos(phase * 2.0 * pi)
         local tel = eng:step({
             steer = rx,
             pitch = ry,
@@ -336,7 +337,7 @@ function M.benchmark(ticks, family, use_lut)
         }, dt)
         acc = acc + tel.rl_omega_norm + tel.drag_force_n + tel.effective_exp_k
     end
-    local elapsed_s = math.max(1e-9, os.clock() - t0)
+    local elapsed_s = max(1e-9, os.clock() - t0)
     local us_per_tick = (elapsed_s * 1e6) / n
     return {
         ticks = n,

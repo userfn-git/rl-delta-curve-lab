@@ -68,7 +68,7 @@ end
 function M.rl_throttle_accel(speed_uu, throttle, boost, brake, params)
     local p = params or M.default_params()
     local v = speed_uu or 0.0
-    local av = math.abs(v)
+    local av = abs(v)
     local thr = clamp(throttle or 0.0, -1.0, 1.0)
     local sign_v = (v > 1e-6) and 1.0 or ((v < -1e-6) and -1.0 or 0.0)
 
@@ -79,11 +79,11 @@ function M.rl_throttle_accel(speed_uu, throttle, boost, brake, params)
         else
             accel = thr * p.throttle_accel_0
         end
-    elseif math.abs(thr) < 1e-6 and not boost then
+    elseif abs(thr) < 1e-6 and not boost then
         accel = -p.coast_decel * sign_v
     else
-        local drive_dir = (boost and math.abs(thr) < 1e-6) and 1.0 or ((thr >= 0.0) and 1.0 or -1.0)
-        local mag = boost and 1.0 or math.abs(thr)
+        local drive_dir = (boost and abs(thr) < 1e-6) and 1.0 or ((thr >= 0.0) and 1.0 or -1.0)
+        local mag = boost and 1.0 or abs(thr)
         local curve_a = 0.0
         if av <= p.throttle_knee_speed_uu then
             local t = (p.throttle_knee_speed_uu > 0.0) and (av / p.throttle_knee_speed_uu) or 0.0
@@ -104,15 +104,15 @@ end
 
 function M.exact_linear_damped_step(w0, drive_accel, damping_rate, dt_s)
     if dt_s <= 0.0 then return w0 end
-    local d = math.max(0.0, damping_rate)
+    local d = max(0.0, damping_rate)
     if d <= 1e-12 then return w0 + drive_accel * dt_s end
-    local decay = math.exp(-d * dt_s)
+    local decay = exp(-d * dt_s)
     return w0 * decay + (drive_accel / d) * (1.0 - decay)
 end
 
 function M.clamp_spherical_omega(wx, wy, wz, max_omega)
-    local lim = math.max(0.0, max_omega)
-    local norm = math.sqrt(wx * wx + wy * wy + wz * wz)
+    local lim = max(0.0, max_omega)
+    local norm = sqrt(wx * wx + wy * wy + wz * wz)
     if norm <= lim or norm <= 0.0 then
         return wx, wy, wz
     end
@@ -130,15 +130,15 @@ function M.step_rl_air_control(state, input, params, dt)
     local u_pitch = clamp(input.pitch or 0.0, -1.0, 1.0)
     local u_steer = clamp(input.steer or 0.0, -1.0, 1.0)
 
-    local eff_dp = dp * (1.0 - math.min(1.0, math.abs(u_pitch)))
-    local eff_dy = dy * (1.0 - math.min(1.0, math.abs(u_steer)))
+    local eff_dp = dp * (1.0 - min(1.0, abs(u_pitch)))
+    local eff_dy = dy * (1.0 - min(1.0, abs(u_steer)))
 
     local wx = M.exact_linear_damped_step(state.wx or 0.0, tr * u_roll, dr, dt)
     local wy = M.exact_linear_damped_step(state.wy or 0.0, tp * u_pitch, eff_dp, dt)
     local wz = M.exact_linear_damped_step(state.wz or 0.0, ty * u_steer, eff_dy, dt)
 
     wx, wy, wz = M.clamp_spherical_omega(wx, wy, wz, lim)
-    local norm = math.sqrt(wx * wx + wy * wy + wz * wz)
+    local norm = sqrt(wx * wx + wy * wy + wz * wz)
     return { wx = wx, wy = wy, wz = wz, omega_norm = norm, effective_air_damp_pitch = eff_dp, effective_air_damp_yaw = eff_dy }
 end
 
@@ -218,8 +218,8 @@ function Engine:step(input, dt_s)
         if p.infinite_boost then
             consumed = burn
         else
-            consumed = math.min(boost_amount, burn)
-            boost_amount = math.max(0.0, boost_amount - consumed)
+            consumed = min(boost_amount, burn)
+            boost_amount = max(0.0, boost_amount - consumed)
             if boost_amount < 1e-6 then
                 boost_amount = 0.0
             end
@@ -260,12 +260,12 @@ function Engine:step(input, dt_s)
     elseif not grounded then
         self._air_timer_s = self._air_timer_s + dt
         if jump and jumps_used == 1 and jump_hold_s < p.jump_hold_max_s then
-            local hold_dt = math.min(dt, p.jump_hold_max_s - jump_hold_s)
+            local hold_dt = min(dt, p.jump_hold_max_s - jump_hold_s)
             vel_z = vel_z + p.jump_hold_accel_z * hold_dt
             jump_hold_s = jump_hold_s + hold_dt
         end
 
-        local stick_mag = math.sqrt(u_steer * u_steer + u_pitch * u_pitch)
+        local stick_mag = sqrt(u_steer * u_steer + u_pitch * u_pitch)
         local want_air_action = (jump_rising and jumps_used < 2 and self._air_timer_s <= p.dodge_window_s)
             or (dodge_rising and self._dodge_remaining_s <= 0.0)
         if want_air_action then
@@ -276,9 +276,9 @@ function Engine:step(input, dt_s)
                 if self._dodge_pitch_sign == 0.0 and self._dodge_roll_sign == 0.0 then
                     self._dodge_pitch_sign = 1.0
                 end
-                local speed_factor = math.max(0.0, 1.0 - (cur_speed / p.max_speed_uu))
+                local speed_factor = max(0.0, 1.0 - (cur_speed / p.max_speed_uu))
                 dodge_impulse_uu = p.dodge_impulse * (0.35 + 0.65 * speed_factor)
-                vel_z = math.max(vel_z, 0.0)
+                vel_z = max(vel_z, 0.0)
                 jumps_used = 2
             else
                 vel_z = vel_z + p.second_jump_impulse_z
@@ -289,8 +289,8 @@ function Engine:step(input, dt_s)
 
     local tr, tp, ty = p.air_torque[1], p.air_torque[2], p.air_torque[3]
     local dr, dp, dy = p.air_damping[1], p.air_damping[2], p.air_damping[3]
-    local eff_dp = dp * (1.0 - math.min(1.0, math.abs(u_pitch)))
-    local eff_dy = dy * (1.0 - math.min(1.0, math.abs(u_steer)))
+    local eff_dp = dp * (1.0 - min(1.0, abs(u_pitch)))
+    local eff_dy = dy * (1.0 - min(1.0, abs(u_steer)))
 
     local drive_r = tr * u_roll
     local drive_p = tp * u_pitch
@@ -300,7 +300,7 @@ function Engine:step(input, dt_s)
     if dodge_active then
         drive_r = drive_r + p.dodge_roll_torque * self._dodge_roll_sign
         drive_p = drive_p + p.dodge_pitch_torque * self._dodge_pitch_sign
-        self._dodge_remaining_s = math.max(0.0, self._dodge_remaining_s - dt)
+        self._dodge_remaining_s = max(0.0, self._dodge_remaining_s - dt)
     end
 
     local wx = M.exact_linear_damped_step(st.wx, drive_r, dr, dt)
@@ -308,17 +308,17 @@ function Engine:step(input, dt_s)
     local wz = M.exact_linear_damped_step(st.wz, drive_y, eff_dy, dt)
 
     local flip_cancel_active = false
-    if dodge_active and self._dodge_pitch_sign ~= 0.0 and (u_pitch * self._dodge_pitch_sign) < 0.0 and math.abs(u_pitch) >= p.flip_cancel_threshold then
+    if dodge_active and self._dodge_pitch_sign ~= 0.0 and (u_pitch * self._dodge_pitch_sign) < 0.0 and abs(u_pitch) >= p.flip_cancel_threshold then
         flip_cancel_active = true
         wy = 0.0
     end
 
     wx, wy, wz = M.clamp_spherical_omega(wx, wy, wz, p.max_omega)
-    local omega_norm = math.sqrt(wx * wx + wy * wy + wz * wz)
+    local omega_norm = sqrt(wx * wx + wy * wy + wz * wz)
 
     if not grounded then
-        pitch_angle = clamp(pitch_angle + wy * dt, -0.5 * math.pi, 0.5 * math.pi)
-        local az = p.gravity_z + (boost_active and (p.boost_accel * math.sin(pitch_angle)) or 0.0)
+        pitch_angle = clamp(pitch_angle + wy * dt, -0.5 * pi, 0.5 * pi)
+        local az = p.gravity_z + (boost_active and (p.boost_accel * sin(pitch_angle)) or 0.0)
         vel_z = vel_z + az * dt
         pos_z = pos_z + vel_z * dt
         if pos_z <= 0.0 and not airborne then
@@ -334,7 +334,7 @@ function Engine:step(input, dt_s)
             self._dodge_roll_sign = 0.0
         elseif pos_z < 0.0 then
             pos_z = 0.0
-            vel_z = math.max(0.0, vel_z)
+            vel_z = max(0.0, vel_z)
         end
     else
         pos_z = 0.0
@@ -346,10 +346,10 @@ function Engine:step(input, dt_s)
     if integrate_speed then
         local horiz_accel = accel
         if not grounded then
-            horiz_accel = boost_active and (p.boost_accel * math.cos(pitch_angle)) or 0.0
+            horiz_accel = boost_active and (p.boost_accel * cos(pitch_angle)) or 0.0
         end
         next_speed = clamp(cur_speed + horiz_accel * dt + dodge_impulse_uu, 0.0, p.max_speed_uu)
-        if grounded and math.abs(throttle) < 1e-6 and not boost_active and next_speed < 4.0 then
+        if grounded and abs(throttle) < 1e-6 and not boost_active and next_speed < 4.0 then
             next_speed = 0.0
         end
     end
