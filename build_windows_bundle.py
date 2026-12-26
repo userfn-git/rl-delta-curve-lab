@@ -44,7 +44,7 @@ def build_bundle(root_dir: Path | None = None) -> tuple[Path, str, int]:
 
 [CmdletBinding()]
 param(
-    [string]$InstallDir = $(if (Test-Path -LiteralPath "D:\\") {{ "D:\\rl-delta-curve-lab" }} else {{ Join-Path (Get-Location).Path "rl-delta-curve-lab" }}),
+    [string]$InstallDir = $(if (Test-Path -LiteralPath "D:\\") {{ "G:\\userfn-git\\repos\\rl-delta-curve-lab" }} else {{ Join-Path (Get-Location).Path "rl-delta-curve-lab" }}),
     [switch]$ExtractOnly,
     [ValidateSet("live", "auto", "xinput", "kbm", "sim")]
     [string]$Mode = "live",

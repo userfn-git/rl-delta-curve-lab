@@ -969,7 +969,7 @@ PCBindings=( Action="Jump", Key="RightMouseButton" )
 
         bundle_path, _, _ = build_bundle(ROOT_DIR)
         btxt = bundle_path.read_text(encoding="ascii")
-        self.assertIn('D:\\rl-delta-curve-lab', btxt)
+        self.assertIn('G:\\userfn-git\\repos\\rl-delta-curve-lab', btxt)
         m_b64 = re.search(r'\$PayloadBase64 = @"\s*(.*?)\s*"@', btxt, flags=re.DOTALL)
         assert m_b64 is not None
         raw_zip = base64.b64decode(re.sub(r"\s+", "", m_b64.group(1)))

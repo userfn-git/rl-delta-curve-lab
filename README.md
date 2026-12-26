@@ -109,7 +109,7 @@ Every input tick evaluates:
 
 ---
 
-## Windows 11 Zero-Admin Quick Start (`D:\rl-delta-curve-lab`)
+## Windows 11 Zero-Admin Quick Start (`G:\userfn-git\repos\rl-delta-curve-lab`)
 
 ```powershell
 # Update existing install
