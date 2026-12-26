@@ -177,27 +177,50 @@ class PassiveMLAdvisor:
         current_kv: float = 2.5,
         active_maneuver: str = "",
     ) -> None:
-        dt_ms = float(tel_dict.get("dt_ms", 0.0))
-        d1 = abs(float(tel_dict.get("d_steer_dt", 0.0)))
-        raw_s_signed = float(tel_dict.get("raw_steer", 0.0))
-        raw_s = abs(raw_s_signed)
-        raw_p = float(tel_dict.get("raw_pitch", 0.0))
-        raw_p_abs = abs(raw_p)
-        raw_r = abs(float(tel_dict.get("raw_roll", 0.0)))
-        smooth_s = float(tel_dict.get("smooth_steer", 0.0))
-        smooth_p = float(tel_dict.get("smooth_pitch", 0.0))
-        spd_n = max(0.0, min(1.0, float(tel_dict.get("speed_uu", 0.0)) / 2300.0))
-        om_n = max(0.0, min(1.0, float(tel_dict.get("rl_omega_norm", 0.0)) / 5.5))
-        pos_x = float(tel_dict.get("pos_x_uu", 0.0))
-        pos_y = float(tel_dict.get("pos_y_uu", 0.0))
-        pos_z = float(tel_dict.get("rl_pos_z", 0.0))
-        air_f = 0.0 if tel_dict.get("rl_grounded", True) else 1.0
-        bleed = 1.0 if tel_dict.get("friction_bleed", False) else 0.0
-        cone_deg = float(tel_dict.get("speedflip_angle_deg", 0.0))
-        cone_in = bool(tel_dict.get("speedflip_in_cone", False))
-        flip_cancel = bool(tel_dict.get("rl_flip_cancel", False))
-        boost_amt = float(tel_dict.get("rl_boost_amount", 100.0))
-        src_name = str(tel_dict.get("source_name", ""))
+        if isinstance(tel_dict, dict):
+            dt_ms = float(tel_dict.get("dt_ms", 0.0))
+            d1 = abs(float(tel_dict.get("d_steer_dt", 0.0)))
+            raw_s_signed = float(tel_dict.get("raw_steer", 0.0))
+            raw_p = float(tel_dict.get("raw_pitch", 0.0))
+            raw_r = abs(float(tel_dict.get("raw_roll", 0.0)))
+            smooth_s = float(tel_dict.get("smooth_steer", 0.0))
+            smooth_p = float(tel_dict.get("smooth_pitch", 0.0))
+            spd_v = float(tel_dict.get("speed_uu", 0.0))
+            om_v = float(tel_dict.get("rl_omega_norm", 0.0))
+            pos_x = float(tel_dict.get("pos_x_uu", 0.0))
+            pos_y = float(tel_dict.get("pos_y_uu", 0.0))
+            pos_z = float(tel_dict.get("rl_pos_z", 0.0))
+            air_f = 0.0 if tel_dict.get("rl_grounded", True) else 1.0
+            bleed = 1.0 if tel_dict.get("friction_bleed", False) else 0.0
+            cone_deg = float(tel_dict.get("speedflip_angle_deg", 0.0))
+            cone_in = bool(tel_dict.get("speedflip_in_cone", False))
+            flip_cancel = bool(tel_dict.get("rl_flip_cancel", False))
+            boost_amt = float(tel_dict.get("rl_boost_amount", 100.0))
+            src_name = str(tel_dict.get("source_name", ""))
+        else:
+            dt_ms = tel_dict.dt_ms
+            d1 = abs(tel_dict.d_steer_dt)
+            raw_s_signed = tel_dict.raw_steer
+            raw_p = tel_dict.raw_pitch
+            raw_r = abs(tel_dict.raw_roll)
+            smooth_s = tel_dict.smooth_steer
+            smooth_p = tel_dict.smooth_pitch
+            spd_v = tel_dict.speed_uu
+            om_v = tel_dict.rl_omega_norm
+            pos_x = tel_dict.pos_x_uu
+            pos_y = tel_dict.pos_y_uu
+            pos_z = tel_dict.rl_pos_z
+            air_f = 0.0 if tel_dict.rl_grounded else 1.0
+            bleed = 1.0 if tel_dict.friction_bleed else 0.0
+            cone_deg = tel_dict.speedflip_angle_deg
+            cone_in = tel_dict.speedflip_in_cone
+            flip_cancel = tel_dict.rl_flip_cancel
+            boost_amt = tel_dict.rl_boost_amount
+            src_name = tel_dict.source_name
+        raw_s = -raw_s_signed if raw_s_signed < 0.0 else raw_s_signed
+        raw_p_abs = -raw_p if raw_p < 0.0 else raw_p
+        spd_n = 0.0 if spd_v < 0.0 else (1.0 if spd_v > 2300.0 else spd_v * (1.0 / 2300.0))
+        om_n = 0.0 if om_v < 0.0 else (1.0 if om_v > 5.5 else om_v * (1.0 / 5.5))
 
         raw_mag = math.hypot(raw_s_signed, raw_p)
         smooth_mag = math.hypot(smooth_s, smooth_p)
@@ -326,7 +349,7 @@ class PassiveMLAdvisor:
             near_dz = 1.0 if (0.005 < raw_s <= max(0.06, deadzone + 0.02)) else 0.0
             self._chatter_ema = 0.98 * self._chatter_ema + 0.02 * near_dz
             self._bleed_ema = 0.98 * self._bleed_ema + 0.02 * bleed
-            if 10.0 <= cone_deg <= 65.0 and tel_dict.get("rl_dodge_active"):
+            if 10.0 <= cone_deg <= 65.0 and (tel_dict.get("rl_dodge_active") if isinstance(tel_dict, dict) else tel_dict.rl_dodge_active):
                 self._cone_angle_ema = 0.90 * self._cone_angle_ema + 0.10 * cone_deg
 
             rec_dz = deadzone

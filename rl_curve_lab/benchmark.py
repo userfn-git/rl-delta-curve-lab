@@ -137,10 +137,9 @@ def _bench_v221_live_pipeline(ticks: int) -> dict[str, float]:
                 airborne=(phase > 0.15 and phase < 0.65),
                 integrate_speed=False,
             )
-            td = tel.to_dict()
-            evs = diag.analyze_tick(td, raw_boost=(phase > 0.3 and phase < 0.7), deadzone=0.05, target_hz=240)
-            dl.ingest_tick(td, evs, mode="sim", curve_family="speed_exp", maneuver="speedflip", target_hz=240)
-            ml.observe_tick(td, deadzone=0.05, current_k=2.5, current_kv=2.5, active_maneuver="speedflip")
+            evs = diag.analyze_tick(tel, raw_boost=(phase > 0.3 and phase < 0.7), deadzone=0.05, target_hz=240)
+            dl.ingest_tick(tel, evs, mode="sim", curve_family="speed_exp", maneuver="speedflip", target_hz=240)
+            ml.observe_tick(tel, deadzone=0.05, current_k=2.5, current_kv=2.5, active_maneuver="speedflip")
             acc += tel.rl_omega_norm + tel.drag_force_n + tel.effective_exp_k
         elapsed_s = (time.perf_counter_ns() - t0) * 1e-9
     us_per_tick = (elapsed_s * 1_000_000.0) / float(ticks)

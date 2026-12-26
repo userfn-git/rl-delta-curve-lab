@@ -60,9 +60,9 @@ class L1RamBridge(_BaseSubBridge):
             "snapshot_builds": 0,
         }
 
-    def push(self, tel_dict: dict[str, Any]) -> None:
-        self._ring.append(
-            {
+    def push(self, tel_dict: Any) -> None:
+        if isinstance(tel_dict, dict):
+            row = {
                 "tick_index": int(tel_dict.get("tick_index", 0)),
                 "dt_ms": float(tel_dict.get("dt_ms", 0.0)),
                 "speed_uu": float(tel_dict.get("speed_uu", 0.0)),
@@ -73,7 +73,19 @@ class L1RamBridge(_BaseSubBridge):
                 "ema_alpha": float(tel_dict.get("ema_alpha", 1.0)),
                 "point_pull_delta": float(tel_dict.get("point_pull_delta", 0.0)),
             }
-        )
+        else:
+            row = {
+                "tick_index": tel_dict.tick_index,
+                "dt_ms": tel_dict.dt_ms,
+                "speed_uu": tel_dict.speed_uu,
+                "raw_steer": tel_dict.raw_steer,
+                "curved_steer": tel_dict.curved_steer,
+                "smooth_steer": tel_dict.smooth_steer,
+                "effective_exp_k": tel_dict.effective_exp_k,
+                "ema_alpha": tel_dict.ema_alpha,
+                "point_pull_delta": tel_dict.point_pull_delta,
+            }
+        self._ring.append(row)
         self.items_transferred += 1
 
     def set_broadcast_stats(self, active_clients: int, cache_hits: int, snapshot_builds: int) -> None:
@@ -400,21 +412,33 @@ class L4AnalyticsBridge(_BaseSubBridge):
             "updated_at": 0.0,
         }
 
-    def accumulate(self, tel_dict: dict[str, Any], mistake_delta: int) -> None:
-        dt_ms = float(tel_dict.get("dt_ms", 0.0))
-        spd = float(tel_dict.get("speed_uu", 0.0))
+    def accumulate(self, tel_dict: Any, mistake_delta: int) -> None:
+        if isinstance(tel_dict, dict):
+            dt_ms = float(tel_dict.get("dt_ms", 0.0))
+            spd = float(tel_dict.get("speed_uu", 0.0))
+            in_cone = tel_dict.get("speedflip_in_cone")
+            bleed = tel_dict.get("friction_bleed")
+            bw = float(tel_dict.get("rl_boost_wasted", self._last_boost_waste))
+            pull = float(tel_dict.get("point_pull_delta", 0.0))
+        else:
+            dt_ms = tel_dict.dt_ms
+            spd = tel_dict.speed_uu
+            in_cone = tel_dict.speedflip_in_cone
+            bleed = tel_dict.friction_bleed
+            bw = tel_dict.rl_boost_wasted
+            pull = tel_dict.point_pull_delta
         self._tick_count += 1
         self._sum_dt_ms += dt_ms
         self._sum_speed += spd
         if spd > self._peak_speed:
             self._peak_speed = spd
-        if tel_dict.get("speedflip_in_cone"):
+        if in_cone:
             self._cone_hits += 1
-        if tel_dict.get("friction_bleed"):
+        if bleed:
             self._bleed_ticks += 1
-        self._last_boost_waste = float(tel_dict.get("rl_boost_wasted", self._last_boost_waste))
+        self._last_boost_waste = bw
         self._mistake_count += mistake_delta
-        self._sum_abs_pull_delta += abs(float(tel_dict.get("point_pull_delta", 0.0)))
+        self._sum_abs_pull_delta += (-pull if pull < 0.0 else pull)
         if (self._tick_count & 3) == 0 or len(self._dt_ring) < 32:
             self._dt_ring.append(dt_ms)
 
@@ -531,8 +555,10 @@ class MainTrunkBridge:
 
         # Bridge 3 -> L3 pending RAM batch buffers (zero SQLite I/O on 240 Hz thread!)
         try:
-            tick_idx = int(tel_dict.get("tick_index", self.dispatched_ticks))
+            tick_idx = int(tel_dict.get("tick_index", self.dispatched_ticks)) if isinstance(tel_dict, dict) else tel_dict.tick_index
             if (tick_idx % self._sample_stride) == 0 or events:
+                if not isinstance(tel_dict, dict):
+                    tel_dict = tel_dict.to_dict()
                 self.l3.queue_sample(
                     (
                         self.session_id,

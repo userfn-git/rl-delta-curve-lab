@@ -354,30 +354,28 @@ function Engine:step(input, dt_s)
         end
     end
 
-    self.state = {
-        speed_uu = next_speed,
-        throttle_accel = accel,
-        boost_amount = boost_amount,
-        boost_active = boost_active,
-        boost_wasted_at_supersonic = self._boost_wasted,
-        wx = wx,
-        wy = wy,
-        wz = wz,
-        omega_norm = omega_norm,
-        pitch_angle_rad = pitch_angle,
-        pos_z_uu = pos_z,
-        vel_z_uu = vel_z,
-        grounded = grounded,
-        jumps_used = jumps_used,
-        jump_hold_s = jump_hold_s,
-        dodge_active = self._dodge_remaining_s > 0.0,
-        dodge_remaining_s = self._dodge_remaining_s,
-        dodge_impulse_uu = dodge_impulse_uu,
-        flip_cancel_active = flip_cancel_active,
-        effective_air_damp_pitch = eff_dp,
-        effective_air_damp_yaw = eff_dy,
-    }
-    return self.state
+    st.speed_uu = next_speed
+    st.throttle_accel = accel
+    st.boost_amount = boost_amount
+    st.boost_active = boost_active
+    st.boost_wasted_at_supersonic = self._boost_wasted
+    st.wx = wx
+    st.wy = wy
+    st.wz = wz
+    st.omega_norm = omega_norm
+    st.pitch_angle_rad = pitch_angle
+    st.pos_z_uu = pos_z
+    st.vel_z_uu = vel_z
+    st.grounded = grounded
+    st.jumps_used = jumps_used
+    st.jump_hold_s = jump_hold_s
+    st.dodge_active = self._dodge_remaining_s > 0.0
+    st.dodge_remaining_s = self._dodge_remaining_s
+    st.dodge_impulse_uu = dodge_impulse_uu
+    st.flip_cancel_active = flip_cancel_active
+    st.effective_air_damp_pitch = eff_dp
+    st.effective_air_damp_yaw = eff_dy
+    return st
 end
 
 M.RLPhysicsEngine = Engine

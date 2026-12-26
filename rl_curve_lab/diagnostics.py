@@ -117,20 +117,36 @@ class MistakeDiagnosticsEngine:
         t_now = time.monotonic() if now_s is None else float(now_s)
         emitted: list[DiagnosticEvent] = []
 
-        speed_uu = float(tel.get("speed_uu", 0.0))
-        dt_ms = float(tel.get("dt_ms", 0.0))
-        raw_steer = float(tel.get("raw_steer", 0.0))
-        smooth_steer = float(tel.get("smooth_steer", 0.0))
-        smooth_pitch = float(tel.get("smooth_pitch", 0.0))
-        boost_amt = float(tel.get("rl_boost_amount", 100.0))
-        boost_active = bool(raw_boost or tel.get("rl_boost_active", False))
-        boost_wasted = float(tel.get("rl_boost_wasted", 0.0))
-        dodge_active = bool(raw_dodge or tel.get("rl_dodge_active", False))
-        flip_cancel = bool(tel.get("rl_flip_cancel", False))
-        friction_bleed = bool(tel.get("friction_bleed", False))
-        in_cone = bool(tel.get("speedflip_in_cone", False))
-        cone_deg = float(tel.get("speedflip_angle_deg", 0.0))
-        omega_norm = float(tel.get("rl_omega_norm", 0.0))
+        if isinstance(tel, dict):
+            speed_uu = float(tel.get("speed_uu", 0.0))
+            dt_ms = float(tel.get("dt_ms", 0.0))
+            raw_steer = float(tel.get("raw_steer", 0.0))
+            smooth_steer = float(tel.get("smooth_steer", 0.0))
+            smooth_pitch = float(tel.get("smooth_pitch", 0.0))
+            boost_amt = float(tel.get("rl_boost_amount", 100.0))
+            boost_active = bool(raw_boost or tel.get("rl_boost_active", False))
+            boost_wasted = float(tel.get("rl_boost_wasted", 0.0))
+            dodge_active = bool(raw_dodge or tel.get("rl_dodge_active", False))
+            flip_cancel = bool(tel.get("rl_flip_cancel", False))
+            friction_bleed = bool(tel.get("friction_bleed", False))
+            in_cone = bool(tel.get("speedflip_in_cone", False))
+            cone_deg = float(tel.get("speedflip_angle_deg", 0.0))
+            omega_norm = float(tel.get("rl_omega_norm", 0.0))
+        else:
+            speed_uu = tel.speed_uu
+            dt_ms = tel.dt_ms
+            raw_steer = tel.raw_steer
+            smooth_steer = tel.smooth_steer
+            smooth_pitch = tel.smooth_pitch
+            boost_amt = tel.rl_boost_amount
+            boost_active = raw_boost or tel.rl_boost_active
+            boost_wasted = tel.rl_boost_wasted
+            dodge_active = raw_dodge or tel.rl_dodge_active
+            flip_cancel = tel.rl_flip_cancel
+            friction_bleed = tel.friction_bleed
+            in_cone = tel.speedflip_in_cone
+            cone_deg = tel.speedflip_angle_deg
+            omega_norm = tel.rl_omega_norm
         stick_mag = math.hypot(smooth_steer, smooth_pitch)
 
         with self._lock:
