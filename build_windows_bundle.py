@@ -9,7 +9,7 @@ import io
 from pathlib import Path
 import zipfile
 
-EXCLUDED_DIRS = {".venv", "__pycache__", "logs", "dist", ".git", ".pytest_cache", "replays"}
+EXCLUDED_DIRS = {".venv", "__pycache__", "logs", "dist", ".git", ".pytest_cache", "replays", ".perf_backups"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".exe", ".pdb", ".replay"}
 
 
