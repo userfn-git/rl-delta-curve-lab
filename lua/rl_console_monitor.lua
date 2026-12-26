@@ -117,7 +117,7 @@ local function run_analyze(target_path)
         end
     end
     if not chosen or chosen == "" then
-        chosen = ROOT .. "logs/delta_telemetry.jsonl"
+        chosen = ROOT .. "logs/delta_telemetry.json"
     end
     if chosen:sub(-4) == ".lua" then
         local chunk, err = loadfile(chosen)
@@ -143,7 +143,7 @@ local function run_analyze(target_path)
 end
 
 local function run_live(jsonl_path)
-    local path = (jsonl_path and jsonl_path ~= "") and jsonl_path or (ROOT .. "logs/delta_telemetry.jsonl")
+    local path = (jsonl_path and jsonl_path ~= "") and jsonl_path or (ROOT .. "logs/delta_telemetry.json")
     print_banner("LIVE TAIL")
     print(C_DIM .. "Tailing: " .. path .. "  (Ctrl+C to stop)" .. C_RESET)
     local analyzer = diag.new_analyzer({ target_hz = 240 })

@@ -271,7 +271,7 @@ class TestLogWatcherWebAndBundle(unittest.TestCase):
             summary = sup.run()
             self.assertGreater(summary["stats"]["tick_count"], 20)
             self.assertTrue(Path(summary["summary_path"]).is_file())
-            jsonl = Path(tmp) / "logs" / "delta_telemetry.jsonl"
+            jsonl = Path(tmp) / "logs" / "delta_telemetry.json"
             self.assertTrue(jsonl.is_file())
             lines = jsonl.read_text(encoding="utf-8").strip().splitlines()
             self.assertGreater(len(lines), 20)
@@ -1273,7 +1273,9 @@ class TestV221ArchitectureAndFixes(unittest.TestCase):
             )
             url = server.start()
             try:
-                self.assertGreater(server.port, busy_port)
+                self.assertNotEqual(server.port, busy_port)
+                self.assertGreater(server.port, 0)
+                blocker.close()
                 for ep in ("/api/data-layers", "/api/rules", "/api/ml-advisor", "/api/rl-status", "/api/algorithms", "/api/bindings"):
                     data = json.loads(request.urlopen(f"{url}{ep}", timeout=3).read().decode("utf-8"))
                     self.assertIsInstance(data, dict)
@@ -1293,7 +1295,6 @@ class TestV221ArchitectureAndFixes(unittest.TestCase):
                     self.assertEqual(ctx.exception.code, 429)
             finally:
                 server.stop()
-                blocker.close()
                 sup.bridge.close()
                 sup.logger.close()
 

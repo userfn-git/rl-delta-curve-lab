@@ -160,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File .\dist\RL-Delta-Curve-Lab-Setup.ps1 -Ui
 
 ```bash
 luajit lua/rl_console_monitor.lua --live
-luajit lua/rl_console_monitor.lua --analyze logs/delta_telemetry.jsonl
+luajit lua/rl_console_monitor.lua --analyze logs/delta_telemetry.json
 luajit lua/rl_console_monitor.lua --self-test
 ```
 

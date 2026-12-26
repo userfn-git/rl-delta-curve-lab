@@ -1085,7 +1085,7 @@ class WebScopeServer:
                 self._send_json({"error": "Not found"}, status=404)
 
         class _Server(ThreadingHTTPServer):
-            allow_reuse_address = True
+            allow_reuse_address = False
             daemon_threads = True
 
         self._stop_event.clear()

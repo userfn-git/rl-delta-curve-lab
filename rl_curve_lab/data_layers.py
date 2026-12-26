@@ -618,7 +618,7 @@ class DataLayerManager:
         self.session_id = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
 
         self.l1_bridge = L1RamBridge(capacity=l1_capacity)
-        self.l2_bridge = L2JsonlBridge(self.logs_dir / "delta_telemetry.jsonl")
+        self.l2_bridge = L2JsonlBridge(self.logs_dir / "delta_telemetry.json")
         self.l3_bridge = L3SqliteBridge(
             self.logs_dir / "rl_telemetry_l3.sqlite3",
             session_id=self.session_id,

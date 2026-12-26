@@ -17,7 +17,7 @@ class TelemetryRingLogger:
     def __init__(
         self,
         log_dir: Path | str = "logs",
-        filename: str = "delta_telemetry.jsonl",
+        filename: str = "delta_telemetry.json",
         ring_size: int = 512,
         max_bytes: int = DEFAULT_MAX_LOG_BYTES,
         flush_every: int = 128,

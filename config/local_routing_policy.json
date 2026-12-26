@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "network_policy": {
+    "bind_host": "127.0.0.1",
+    "loopback_only": true,
+    "allow_wildcard_0_0_0_0": false,
+    "port_fallback_window": 16,
+    "disable_external_port_forwarding": true
+  },
+  "os_routing": {
+    "target_os": "windows",
+    "detect_runtime_os": true,
+    "windows_exclusive_addr_check": true
+  },
+  "dynamic_target_binding": {
+    "enabled": true,
+    "mode": "process_watch_local_only",
+    "default_targets": [
+      "RocketLeague.exe"
+    ],
+    "protected_drives": [
+      "D:\\"
+    ],
+    "mutate_game_binaries": false
+  }
+}
