@@ -63,7 +63,7 @@ function M.drag_power(v_si, rho, cd, area)
     return 0.5 * rho * cd * area * av * av * av
 end
 
-function M.step_newton_euler(state, input, params, dt)
+function M.step_newton_euler(state, input, params, dt, out)
     if dt <= 0.0 then return state end
     local ix, iy, iz = params.inertia[1], params.inertia[2], params.inertia[3]
     local gx, gy, gz = params.torque_gain[1], params.torque_gain[2], params.torque_gain[3]
@@ -99,22 +99,22 @@ function M.step_newton_euler(state, input, params, dt)
     local linear_p = net_f * v_si
     local rot_p = (tx * wx) + (ty * wy) + (tz * wz)
 
-    return {
-        wx = wx, wy = wy, wz = wz,
-        tau_x = tx, tau_y = ty, tau_z = tz,
-        gyro_x = cx1, gyro_y = cy1, gyro_z = cz1,
-        linear_momentum = params.mass * v_si,
-        lateral_speed = v_side,
-        slip_ratio = slip_ratio,
-        mechanical_power = linear_p + rot_p,
-        drag_force_n = drag_f,
-        rolling_force_n = roll_f,
-        net_force_n = net_f,
-        accel_linear = net_f / params.mass,
-        drag_power_w = drag_p,
-        linear_power_w = linear_p,
-        rotational_power_w = rot_p,
-    }
+    local res = out or {}
+    res.wx = wx; res.wy = wy; res.wz = wz
+    res.tau_x = tx; res.tau_y = ty; res.tau_z = tz
+    res.gyro_x = cx1; res.gyro_y = cy1; res.gyro_z = cz1
+    res.linear_momentum = params.mass * v_si
+    res.lateral_speed = v_side
+    res.slip_ratio = slip_ratio
+    res.mechanical_power = linear_p + rot_p
+    res.drag_force_n = drag_f
+    res.rolling_force_n = roll_f
+    res.net_force_n = net_f
+    res.accel_linear = net_f / params.mass
+    res.drag_power_w = drag_p
+    res.linear_power_w = linear_p
+    res.rotational_power_w = rot_p
+    return res
 end
 
 local Engine = {}
@@ -152,6 +152,10 @@ function Engine.new(opts)
     self.newton_params = opts.newton_params or M.default_newton_params()
     self.rl_engine = rl_physics.RLPhysicsEngine.new(opts.rl_params)
     self.lut = curves.compile_lut(self.config, opts.lut_size or 4096)
+    self._rl_in = {}
+    self._ne_in = {}
+    self._ne_buf = { wx = 0.0, wy = 0.0, wz = 0.0 }
+    self._out = {}
     self:reset_state()
     return self
 end
@@ -166,7 +170,10 @@ function Engine:reset_state()
     self._heading_rad = 0.0
     self._pos_x_uu = 0.0
     self._pos_y_uu = 0.0
-    self._newton_state = { wx = 0.0, wy = 0.0, wz = 0.0 }
+    local ns = self._ne_buf or {}
+    ns.wx = 0.0; ns.wy = 0.0; ns.wz = 0.0
+    self._ne_buf = ns
+    self._newton_state = ns
     self.rl_engine:reset()
 end
 
@@ -228,19 +235,19 @@ function Engine:step(sample, dt_s)
     local d_pitch_dt = (s_pitch - self._prev_pitch) / dt
     local d2_steer_dt2 = (d_steer_dt - self._prev_d_steer_dt) / dt
 
-    local rl_st = self.rl_engine:step({
-        steer = s_steer,
-        pitch = s_pitch,
-        roll = s_roll,
-        speed_uu = v_eval,
-        throttle = (sample.throttle == nil) and 1.0 or sample.throttle,
-        boost = sample.boost,
-        brake = sample.brake,
-        jump = sample.jump,
-        dodge = sample.dodge,
-        airborne = sample.airborne,
-        integrate_speed = integrate_speed,
-    }, dt)
+    local rli = self._rl_in
+    rli.steer = s_steer
+    rli.pitch = s_pitch
+    rli.roll = s_roll
+    rli.speed_uu = v_eval
+    rli.throttle = (sample.throttle == nil) and 1.0 or sample.throttle
+    rli.boost = sample.boost
+    rli.brake = sample.brake
+    rli.jump = sample.jump
+    rli.dodge = sample.dodge
+    rli.airborne = sample.airborne
+    rli.integrate_speed = integrate_speed
+    local rl_st = self.rl_engine:step(rli, dt)
 
     local v = clamp(rl_st.speed_uu, 0.0, 2300.0)
     local kappa = curves.steering_curvature(v)
@@ -253,7 +260,10 @@ function Engine:step(sample, dt_s)
 
     local force_net = self.newton_params.mass * (((v - self._prev_speed_uu) * self.newton_params.unit_scale) / dt)
     self._prev_speed_uu = v
-    local ne = M.step_newton_euler(self._newton_state, { steer = s_steer, pitch = s_pitch, roll = s_roll, speed = v, force_net = force_net }, self.newton_params, dt)
+    local nei = self._ne_in
+    nei.steer = s_steer; nei.pitch = s_pitch; nei.roll = s_roll
+    nei.speed = v; nei.force_net = force_net
+    local ne = M.step_newton_euler(self._newton_state, nei, self.newton_params, dt, self._ne_buf)
     self._newton_state = ne
 
     local eff_k = 0.0
@@ -264,7 +274,7 @@ function Engine:step(sample, dt_s)
     end
 
     local sup = curves.supersonic_ratio(v)
-    local cone = curves.speedflip_cone_status(s_steer, s_pitch, cfg.dodge_deadzone)
+    local cone_deg, cone_in = curves.speedflip_cone_values(s_steer, s_pitch, cfg.dodge_deadzone)
 
     self._prev_steer = s_steer
     self._prev_pitch = s_pitch
@@ -272,42 +282,42 @@ function Engine:step(sample, dt_s)
     self._prev_d_steer_dt = d_steer_dt
     self._tick_index = self._tick_index + 1
 
-    return {
-        tick_index = self._tick_index,
-        dt_s = dt,
-        dt_ms = dt * 1000.0,
-        smooth_steer = s_steer,
-        smooth_pitch = s_pitch,
-        smooth_roll = s_roll,
-        d_steer_dt = d_steer_dt,
-        d2_steer_dt2 = d2_steer_dt2,
-        d_pitch_dt = d_pitch_dt,
-        speed_uu = v,
-        turn_radius_uu = radius,
-        supersonic_ratio = sup,
-        friction_bleed = (abs(s_steer) > 0.8) and (sup > 0.5),
-        torque_leakage_pct = curves.torque_leakage_pct(s_steer, s_pitch, s_roll),
-        speedflip_angle_deg = cone.angle_deg,
-        speedflip_in_cone = cone.in_cone,
-        effective_exp_k = eff_k,
-        drag_force_n = ne.drag_force_n,
-        drag_power_w = ne.drag_power_w,
-        newton_power_w = ne.mechanical_power,
-        rl_throttle_accel = rl_st.throttle_accel,
-        rl_boost_amount = rl_st.boost_amount,
-        rl_boost_active = rl_st.boost_active,
-        rl_boost_wasted = rl_st.boost_wasted_at_supersonic,
-        rl_air_wx = rl_st.wx,
-        rl_air_wy = rl_st.wy,
-        rl_air_wz = rl_st.wz,
-        rl_omega_norm = rl_st.omega_norm,
-        rl_pitch_angle_deg = deg(rl_st.pitch_angle_rad),
-        rl_pos_z = rl_st.pos_z_uu,
-        rl_vel_z = rl_st.vel_z_uu,
-        rl_grounded = rl_st.grounded,
-        rl_dodge_active = rl_st.dodge_active,
-        rl_flip_cancel = rl_st.flip_cancel_active,
-    }
+    local o = self._out
+    o.tick_index = self._tick_index
+    o.dt_s = dt
+    o.dt_ms = dt * 1000.0
+    o.smooth_steer = s_steer
+    o.smooth_pitch = s_pitch
+    o.smooth_roll = s_roll
+    o.d_steer_dt = d_steer_dt
+    o.d2_steer_dt2 = d2_steer_dt2
+    o.d_pitch_dt = d_pitch_dt
+    o.speed_uu = v
+    o.turn_radius_uu = radius
+    o.supersonic_ratio = sup
+    o.friction_bleed = (abs(s_steer) > 0.8) and (sup > 0.5)
+    o.torque_leakage_pct = curves.torque_leakage_pct(s_steer, s_pitch, s_roll)
+    o.speedflip_angle_deg = cone_deg
+    o.speedflip_in_cone = cone_in
+    o.effective_exp_k = eff_k
+    o.drag_force_n = ne.drag_force_n
+    o.drag_power_w = ne.drag_power_w
+    o.newton_power_w = ne.mechanical_power
+    o.rl_throttle_accel = rl_st.throttle_accel
+    o.rl_boost_amount = rl_st.boost_amount
+    o.rl_boost_active = rl_st.boost_active
+    o.rl_boost_wasted = rl_st.boost_wasted_at_supersonic
+    o.rl_air_wx = rl_st.wx
+    o.rl_air_wy = rl_st.wy
+    o.rl_air_wz = rl_st.wz
+    o.rl_omega_norm = rl_st.omega_norm
+    o.rl_pitch_angle_deg = deg(rl_st.pitch_angle_rad)
+    o.rl_pos_z = rl_st.pos_z_uu
+    o.rl_vel_z = rl_st.vel_z_uu
+    o.rl_grounded = rl_st.grounded
+    o.rl_dodge_active = rl_st.dodge_active
+    o.rl_flip_cancel = rl_st.flip_cancel_active
+    return o
 end
 
 function M.benchmark(ticks, family, use_lut)

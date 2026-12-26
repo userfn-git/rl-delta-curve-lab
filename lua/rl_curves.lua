@@ -305,10 +305,15 @@ function M.torque_leakage_pct(steer, pitch, roll)
     return (abs_roll / denom) * 100.0
 end
 
-function M.speedflip_cone_status(steer, pitch, dodge_deadzone)
+function M.speedflip_cone_values(steer, pitch, dodge_deadzone)
     local mag = sqrt(steer * steer + pitch * pitch)
     local angle_deg = (mag > 1e-9) and abs(deg(atan2_fn(steer, pitch))) or 0.0
     local in_cone = (mag >= dodge_deadzone) and (angle_deg >= 30.0) and (angle_deg <= 42.0)
+    return angle_deg, in_cone, mag
+end
+
+function M.speedflip_cone_status(steer, pitch, dodge_deadzone)
+    local angle_deg, in_cone, mag = M.speedflip_cone_values(steer, pitch, dodge_deadzone)
     return {
         angle_deg = angle_deg,
         magnitude = mag,
